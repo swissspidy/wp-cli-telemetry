@@ -4,22 +4,82 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use WP_CLI\Telemetry\Config;
+use WP_CLI\Telemetry\Transport\OtlpTransport;
+use WP_CLI\Tests\TestCase;
 
 final class ConfigTest extends TestCase {
 
-	public function test_defaults_are_enabled_with_async_mode(): void {
+	public function test_defaults_are_enabled_with_otlp_and_async_mode(): void {
 		$config = Config::from_sources( [], [], [], '/tmp/wp-telemetry-test' );
 
 		$this->assertTrue( $config->enabled );
 		$this->assertNull( $config->disabled_reason );
-		$this->assertSame( Config::TRANSPORT_HTTP, $config->transport );
+		$this->assertSame( Config::TRANSPORT_OTLP, $config->transport );
+		$this->assertSame( OtlpTransport::SIGNAL_TRACES, $config->otlp_signal );
+		$this->assertSame( [], $config->otlp_headers );
+		$this->assertFalse( $config->otlp_endpoint_is_signal_specific );
 		$this->assertSame( Config::MODE_ASYNC, $config->mode );
 		$this->assertFalse( $config->include_custom_commands );
 		$this->assertFalse( $config->debug );
 		$this->assertSame( '/tmp/wp-telemetry-test', $config->storage_dir );
 		$this->assertFalse( $config->is_transport_configured() );
+	}
+
+	public function test_standard_otel_environment_variables_configure_otlp(): void {
+		$config = Config::from_sources(
+			[],
+			[],
+			[
+				'OTEL_EXPORTER_OTLP_ENDPOINT' => 'https://otlp.example.com',
+				'OTEL_EXPORTER_OTLP_HEADERS'  => 'Authorization=Basic%20abc123,x-dataset=wp-cli',
+				'OTEL_EXPORTER_OTLP_TIMEOUT'  => '3500',
+			],
+			'/tmp/wp-telemetry-test'
+		);
+
+		$this->assertSame( Config::TRANSPORT_OTLP, $config->transport );
+		$this->assertSame( 'https://otlp.example.com', $config->endpoint );
+		$this->assertFalse( $config->otlp_endpoint_is_signal_specific );
+		$this->assertSame(
+			[
+				'Authorization' => 'Basic abc123',
+				'x-dataset'     => 'wp-cli',
+			],
+			$config->otlp_headers
+		);
+		$this->assertSame( 3.5, $config->timeout );
+		$this->assertTrue( $config->is_transport_configured() );
+	}
+
+	public function test_signal_specific_otel_endpoint_and_headers_take_precedence(): void {
+		$config = Config::from_sources(
+			[
+				'otlp_signal'  => 'logs',
+				'otlp_headers' => [
+					'x-source' => 'yaml',
+				],
+			],
+			[],
+			[
+				'OTEL_EXPORTER_OTLP_ENDPOINT'      => 'https://generic.example.com',
+				'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT' => 'https://loki.example.com/otlp/v1/logs',
+				'OTEL_EXPORTER_OTLP_HEADERS'       => 'x-source=generic,x-team=core',
+				'OTEL_EXPORTER_OTLP_LOGS_HEADERS'  => 'x-source=logs-env',
+			],
+			'/tmp/wp-telemetry-test'
+		);
+
+		$this->assertSame( OtlpTransport::SIGNAL_LOGS, $config->otlp_signal );
+		$this->assertSame( 'https://loki.example.com/otlp/v1/logs', $config->endpoint );
+		$this->assertTrue( $config->otlp_endpoint_is_signal_specific );
+		$this->assertSame(
+			[
+				'x-source' => 'logs-env',
+				'x-team'   => 'core',
+			],
+			$config->otlp_headers
+		);
 	}
 
 	public function test_do_not_track_disables_telemetry(): void {
@@ -102,6 +162,17 @@ final class ConfigTest extends TestCase {
 	}
 
 	public function test_transport_configuration_validation(): void {
+		$otlp_complete = Config::from_sources(
+			[
+				'transport' => 'otlp',
+				'endpoint'  => 'https://otlp.example.com',
+			],
+			[],
+			[],
+			'/tmp/t'
+		);
+		$this->assertTrue( $otlp_complete->is_transport_configured() );
+
 		$ga4_incomplete = Config::from_sources(
 			[
 				'transport'      => 'ga4',
@@ -143,8 +214,13 @@ final class ConfigTest extends TestCase {
 	public function test_worker_array_roundtrip(): void {
 		$original = Config::from_sources(
 			[
-				'transport'      => 'ga4',
-				'measurement_id' => 'G-ROUNDTRIP',
+				'transport'      => 'otlp',
+				'endpoint'       => 'https://otlp.example.com',
+				'otlp_signal'    => 'logs',
+				'otlp_headers'   => [
+					'Authorization' => 'Bearer abc',
+					'x-dataset'     => 'wp-cli',
+				],
 				'api_key'        => 'secret-xyz',
 				'debug'          => true,
 				'timeout'        => 4.5,
@@ -157,8 +233,16 @@ final class ConfigTest extends TestCase {
 
 		$restored = Config::from_worker_array( $original->to_worker_array() );
 
-		$this->assertSame( 'ga4', $restored->transport );
-		$this->assertSame( 'G-ROUNDTRIP', $restored->measurement_id );
+		$this->assertSame( 'otlp', $restored->transport );
+		$this->assertSame( 'https://otlp.example.com', $restored->endpoint );
+		$this->assertSame( 'logs', $restored->otlp_signal );
+		$this->assertSame(
+			[
+				'Authorization' => 'Bearer abc',
+				'x-dataset'     => 'wp-cli',
+			],
+			$restored->otlp_headers
+		);
 		$this->assertSame( 'secret-xyz', $restored->api_key );
 		$this->assertTrue( $restored->debug );
 		$this->assertSame( 4.5, $restored->timeout );

@@ -4,22 +4,24 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use WP_CLI\Telemetry\Config;
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\EventCollector;
 use WP_CLI\Telemetry\Storage;
+use WP_CLI\Tests\TestCase;
 
 final class StorageTest extends TestCase {
 
 	private string $temp_dir;
 
-	protected function setUp(): void {
+	protected function set_up(): void {
+		parent::set_up();
 		$this->temp_dir = sys_get_temp_dir() . '/wp-cli-telemetry-test-' . bin2hex( random_bytes( 6 ) );
 	}
 
-	protected function tearDown(): void {
+	protected function tear_down(): void {
 		$this->remove_directory( $this->temp_dir );
+		parent::tear_down();
 	}
 
 	public function test_client_id_is_persisted_and_rotatable(): void {
@@ -41,12 +43,12 @@ final class StorageTest extends TestCase {
 
 		$this->assertNull( $storage->get_last_flush_at() );
 		$this->assertTrue( $storage->set_enabled( false ) );
-		$this->assertSame( false, $storage->read_config()['enabled'] ?? null );
+		$this->assertFalse( $storage->read_config()['enabled'] ?? null );
 
 		$this->assertTrue( $storage->record_flush_time( 1700000000 ) );
 		$this->assertSame( 1700000000, $storage->get_last_flush_at() );
 		// Previous keys remain preserved.
-		$this->assertSame( false, $storage->read_config()['enabled'] ?? null );
+		$this->assertFalse( $storage->read_config()['enabled'] ?? null );
 	}
 
 	public function test_queue_enqueue_drain_requeue_and_max_cap(): void {

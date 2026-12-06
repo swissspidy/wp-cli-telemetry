@@ -1,9 +1,14 @@
 .distignore
 .editorconfig
 .git
+.gitattributes
 .github
 .gitignore
+.typos.toml
+behat.yml
+features
 phpcs.xml.dist
 phpstan.neon.dist
 phpunit.xml.dist
 tests
+wp-cli.yml

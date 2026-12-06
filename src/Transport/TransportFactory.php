@@ -29,6 +29,12 @@ final class TransportFactory {
 		$client = $http_client ?? new CurlHttpClient();
 
 		return match ( $config->transport ) {
+			Config::TRANSPORT_HTTP      => new HttpTransport(
+				$client,
+				$config->endpoint,
+				$config->api_key,
+				$config->timeout
+			),
 			Config::TRANSPORT_GA4       => new GoogleAnalyticsTransport(
 				$client,
 				$config->measurement_id,
@@ -55,11 +61,14 @@ final class TransportFactory {
 					: rtrim( $config->storage_dir, '/\\' ) . '/events.jsonl'
 			),
 			Config::TRANSPORT_NULL      => new NullTransport(),
-			default                     => new HttpTransport(
+			default                     => new OtlpTransport(
 				$client,
 				$config->endpoint,
+				$config->otlp_signal,
+				$config->otlp_headers,
 				$config->api_key,
-				$config->timeout
+				$config->timeout,
+				$config->otlp_endpoint_is_signal_specific
 			),
 		};
 	}

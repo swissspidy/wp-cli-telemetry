@@ -9,11 +9,13 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry;
 
+use WP_CLI\Telemetry\Transport\OtlpTransport;
+
 /**
  * Resolves telemetry settings from environment variables, wp-cli.yml, local config, and defaults.
  *
  * Precedence (highest to lowest):
- * 1. Environment variables (DO_NOT_TRACK, WP_CLI_TELEMETRY_*)
+ * 1. Environment variables (DO_NOT_TRACK, WP_CLI_TELEMETRY_*, OTEL_EXPORTER_OTLP_*)
  * 2. WP-CLI YAML configuration (`telemetry:` key in wp-cli.yml / ~/.wp-cli/config.yml)
  * 3. Local user preferences (`~/.wp-cli/telemetry/config.json`, managed by `wp telemetry enable|disable`)
  * 4. Package defaults
@@ -23,6 +25,7 @@ final class Config {
 	public const MODE_ASYNC = 'async';
 	public const MODE_SYNC  = 'sync';
 
+	public const TRANSPORT_OTLP      = 'otlp';
 	public const TRANSPORT_HTTP      = 'http';
 	public const TRANSPORT_GA4       = 'ga4';
 	public const TRANSPORT_POSTHOG   = 'posthog';
@@ -33,10 +36,16 @@ final class Config {
 	/**
 	 * Default transport used when none is configured.
 	 *
-	 * Maintainers can point DEFAULT_TRANSPORT + DEFAULT_ENDPOINT at a production
-	 * ingestion collector once deployed.
+	 * OpenTelemetry (OTLP/HTTP JSON) is vendor-neutral and compatible with
+	 * OpenTelemetry Collector, Grafana Cloud, Axiom, Honeycomb, SigNoz, ClickHouse,
+	 * or a reverse-proxy Worker.
 	 */
-	public const DEFAULT_TRANSPORT = self::TRANSPORT_HTTP;
+	public const DEFAULT_TRANSPORT = self::TRANSPORT_OTLP;
+
+	/**
+	 * Default OTLP signal type ("traces" or "logs").
+	 */
+	public const DEFAULT_OTLP_SIGNAL = OtlpTransport::SIGNAL_TRACES;
 
 	/**
 	 * Default collector endpoint (empty until a hosted collector is configured).
@@ -62,20 +71,23 @@ final class Config {
 	/**
 	 * Constructor.
 	 *
-	 * @param bool        $enabled                 Whether telemetry collection is enabled.
-	 * @param string|null $disabled_reason         Human-readable reason when disabled.
-	 * @param string      $transport               Transport identifier (http, ga4, posthog, plausible, file, null).
-	 * @param string      $endpoint                Endpoint URL, host, or file path depending on transport.
-	 * @param string      $api_key                 API key, bearer token, or GA4 API secret.
-	 * @param string      $measurement_id          GA4 Measurement ID (G-XXXXXXXXXX).
-	 * @param string      $domain                  Plausible site domain.
-	 * @param string      $mode                    Delivery mode ("async" or "sync").
-	 * @param bool        $include_custom_commands Whether to send third-party/custom command names.
-	 * @param bool        $debug                   Whether debug/validation mode is enabled.
-	 * @param string      $storage_dir             Directory used for config.json and queue.jsonl.
-	 * @param float       $timeout                 HTTP timeout in seconds.
-	 * @param int         $flush_interval          Minimum seconds between background flushes.
-	 * @param int         $max_queue_size          Maximum events retained in local queue.
+	 * @param bool                  $enabled                          Whether telemetry collection is enabled.
+	 * @param string|null           $disabled_reason                  Human-readable reason when disabled.
+	 * @param string                $transport                        Transport identifier (otlp, http, ga4, posthog, plausible, file, null).
+	 * @param string                $endpoint                         Endpoint URL, host, or file path depending on transport.
+	 * @param string                $api_key                          API key, bearer token, or GA4 API secret.
+	 * @param string                $measurement_id                   GA4 Measurement ID (G-XXXXXXXXXX).
+	 * @param string                $domain                           Plausible site domain.
+	 * @param string                $mode                             Delivery mode ("async" or "sync").
+	 * @param bool                  $include_custom_commands          Whether to send third-party/custom command names.
+	 * @param bool                  $debug                            Whether debug/validation mode is enabled.
+	 * @param string                $storage_dir                      Directory used for config.json and queue.jsonl.
+	 * @param float                 $timeout                          HTTP timeout in seconds.
+	 * @param int                   $flush_interval                   Minimum seconds between background flushes.
+	 * @param int                   $max_queue_size                   Maximum events retained in local queue.
+	 * @param string                $otlp_signal                      OTLP signal type ("traces" or "logs").
+	 * @param array<string, string> $otlp_headers                     Additional HTTP headers for OTLP requests.
+	 * @param bool                  $otlp_endpoint_is_signal_specific Whether endpoint came from a signal-specific OTel env var.
 	 */
 	public function __construct(
 		public bool $enabled,
@@ -91,7 +103,10 @@ final class Config {
 		public string $storage_dir,
 		public float $timeout = self::DEFAULT_TIMEOUT,
 		public int $flush_interval = self::DEFAULT_FLUSH_INTERVAL,
-		public int $max_queue_size = self::DEFAULT_MAX_QUEUE_SIZE
+		public int $max_queue_size = self::DEFAULT_MAX_QUEUE_SIZE,
+		public string $otlp_signal = self::DEFAULT_OTLP_SIGNAL,
+		public array $otlp_headers = [],
+		public bool $otlp_endpoint_is_signal_specific = false
 	) {}
 
 	/**
@@ -133,6 +148,7 @@ final class Config {
 		);
 
 		$valid_transports = [
+			self::TRANSPORT_OTLP,
 			self::TRANSPORT_HTTP,
 			self::TRANSPORT_GA4,
 			self::TRANSPORT_POSTHOG,
@@ -144,11 +160,44 @@ final class Config {
 			$transport = self::DEFAULT_TRANSPORT;
 		}
 
+		$otlp_signal = strtolower(
+			self::resolve_string(
+				$get_env( 'WP_CLI_TELEMETRY_OTLP_SIGNAL' ),
+				$yaml_config['otlp_signal'] ?? null,
+				self::DEFAULT_OTLP_SIGNAL
+			)
+		);
+		if ( ! in_array( $otlp_signal, [ OtlpTransport::SIGNAL_TRACES, OtlpTransport::SIGNAL_LOGS ], true ) ) {
+			$otlp_signal = self::DEFAULT_OTLP_SIGNAL;
+		}
+
+		$otlp_endpoint_is_signal_specific = false;
+		$env_endpoint                     = $get_env( 'WP_CLI_TELEMETRY_ENDPOINT' );
+
+		if ( self::TRANSPORT_OTLP === $transport && ( null === $env_endpoint || '' === trim( $env_endpoint ) ) ) {
+			$signal_endpoint_var = OtlpTransport::SIGNAL_LOGS === $otlp_signal
+				? 'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT'
+				: 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT';
+
+			$signal_endpoint = $get_env( $signal_endpoint_var );
+			if ( null !== $signal_endpoint && '' !== trim( $signal_endpoint ) ) {
+				$env_endpoint                     = $signal_endpoint;
+				$otlp_endpoint_is_signal_specific = true;
+			} else {
+				$generic_otel_endpoint = $get_env( 'OTEL_EXPORTER_OTLP_ENDPOINT' );
+				if ( null !== $generic_otel_endpoint && '' !== trim( $generic_otel_endpoint ) ) {
+					$env_endpoint = $generic_otel_endpoint;
+				}
+			}
+		}
+
 		$endpoint = self::resolve_string(
-			$get_env( 'WP_CLI_TELEMETRY_ENDPOINT' ),
+			$env_endpoint,
 			$yaml_config['endpoint'] ?? null,
 			self::DEFAULT_ENDPOINT
 		);
+
+		$otlp_headers = self::resolve_otlp_headers( $get_env, $yaml_config, $otlp_signal );
 
 		$api_key = self::resolve_string(
 			$get_env( 'WP_CLI_TELEMETRY_API_KEY' ),
@@ -191,8 +240,16 @@ final class Config {
 			false
 		);
 
-		$timeout_raw = $get_env( 'WP_CLI_TELEMETRY_TIMEOUT' ) ?? ( $yaml_config['timeout'] ?? self::DEFAULT_TIMEOUT );
-		$timeout     = is_numeric( $timeout_raw )
+		$timeout_raw = $get_env( 'WP_CLI_TELEMETRY_TIMEOUT' );
+		if ( null === $timeout_raw || '' === trim( $timeout_raw ) ) {
+			$otel_timeout_ms = self::TRANSPORT_OTLP === $transport ? $get_env( 'OTEL_EXPORTER_OTLP_TIMEOUT' ) : null;
+			if ( null !== $otel_timeout_ms && is_numeric( $otel_timeout_ms ) ) {
+				$timeout_raw = (string) ( ( (float) $otel_timeout_ms ) / 1000.0 );
+			} else {
+				$timeout_raw = $yaml_config['timeout'] ?? self::DEFAULT_TIMEOUT;
+			}
+		}
+		$timeout = is_numeric( $timeout_raw )
 			? max( 0.5, min( 10.0, (float) $timeout_raw ) )
 			: self::DEFAULT_TIMEOUT;
 
@@ -246,7 +303,10 @@ final class Config {
 			$storage_dir,
 			$timeout,
 			$flush_interval,
-			$max_queue_size
+			$max_queue_size,
+			$otlp_signal,
+			$otlp_headers,
+			$otlp_endpoint_is_signal_specific
 		);
 	}
 
@@ -257,6 +317,7 @@ final class Config {
 	 */
 	public function is_transport_configured(): bool {
 		return match ( $this->transport ) {
+			self::TRANSPORT_OTLP      => '' !== $this->endpoint,
 			self::TRANSPORT_HTTP      => '' !== $this->endpoint,
 			self::TRANSPORT_GA4       => '' !== $this->measurement_id && '' !== $this->api_key,
 			self::TRANSPORT_POSTHOG   => '' !== $this->api_key,
@@ -275,15 +336,18 @@ final class Config {
 	 */
 	public function to_worker_array(): array {
 		return [
-			'transport'      => $this->transport,
-			'endpoint'       => $this->endpoint,
-			'api_key'        => $this->api_key,
-			'measurement_id' => $this->measurement_id,
-			'domain'         => $this->domain,
-			'debug'          => $this->debug,
-			'storage_dir'    => $this->storage_dir,
-			'timeout'        => $this->timeout,
-			'max_queue_size' => $this->max_queue_size,
+			'transport'                        => $this->transport,
+			'endpoint'                         => $this->endpoint,
+			'api_key'                          => $this->api_key,
+			'measurement_id'                   => $this->measurement_id,
+			'domain'                           => $this->domain,
+			'debug'                            => $this->debug,
+			'storage_dir'                      => $this->storage_dir,
+			'timeout'                          => $this->timeout,
+			'max_queue_size'                   => $this->max_queue_size,
+			'otlp_signal'                      => $this->otlp_signal,
+			'otlp_headers'                     => $this->otlp_headers,
+			'otlp_endpoint_is_signal_specific' => $this->otlp_endpoint_is_signal_specific,
 		];
 	}
 
@@ -294,6 +358,15 @@ final class Config {
 	 * @return self
 	 */
 	public static function from_worker_array( array $data ): self {
+		$otlp_headers = [];
+		if ( isset( $data['otlp_headers'] ) && is_array( $data['otlp_headers'] ) ) {
+			foreach ( $data['otlp_headers'] as $name => $value ) {
+				if ( is_string( $name ) && is_string( $value ) ) {
+					$otlp_headers[ $name ] = $value;
+				}
+			}
+		}
+
 		return new self(
 			true,
 			null,
@@ -308,7 +381,10 @@ final class Config {
 			isset( $data['storage_dir'] ) && is_string( $data['storage_dir'] ) ? $data['storage_dir'] : self::detect_default_storage_dir(),
 			isset( $data['timeout'] ) && is_numeric( $data['timeout'] ) ? (float) $data['timeout'] : self::DEFAULT_TIMEOUT,
 			0,
-			isset( $data['max_queue_size'] ) && is_numeric( $data['max_queue_size'] ) ? (int) $data['max_queue_size'] : self::DEFAULT_MAX_QUEUE_SIZE
+			isset( $data['max_queue_size'] ) && is_numeric( $data['max_queue_size'] ) ? (int) $data['max_queue_size'] : self::DEFAULT_MAX_QUEUE_SIZE,
+			isset( $data['otlp_signal'] ) && is_string( $data['otlp_signal'] ) ? $data['otlp_signal'] : self::DEFAULT_OTLP_SIGNAL,
+			$otlp_headers,
+			isset( $data['otlp_endpoint_is_signal_specific'] ) && (bool) $data['otlp_endpoint_is_signal_specific']
 		);
 	}
 
@@ -333,6 +409,54 @@ final class Config {
 		}
 
 		return rtrim( sys_get_temp_dir(), '/\\' ) . '/wp-cli-telemetry';
+	}
+
+	/**
+	 * Resolve OTLP HTTP headers from YAML and OTel/WP-CLI environment variables.
+	 *
+	 * Precedence: WP_CLI_TELEMETRY_OTLP_HEADERS > OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS
+	 * > OTEL_EXPORTER_OTLP_HEADERS > wp-cli.yml `telemetry.otlp_headers`.
+	 *
+	 * @param callable(string): ?string $get_env     Environment variable getter.
+	 * @param array<string, mixed>      $yaml_config YAML telemetry section.
+	 * @param string                    $otlp_signal Active OTLP signal ("traces" or "logs").
+	 * @return array<string, string>
+	 */
+	private static function resolve_otlp_headers( callable $get_env, array $yaml_config, string $otlp_signal ): array {
+		$headers = [];
+
+		if ( isset( $yaml_config['otlp_headers'] ) ) {
+			if ( is_string( $yaml_config['otlp_headers'] ) ) {
+				$headers = array_merge( $headers, OtlpTransport::parse_headers_string( $yaml_config['otlp_headers'] ) );
+			} elseif ( is_array( $yaml_config['otlp_headers'] ) ) {
+				foreach ( $yaml_config['otlp_headers'] as $name => $value ) {
+					if ( is_string( $name ) && is_scalar( $value ) && '' !== trim( $name ) ) {
+						$headers[ trim( $name ) ] = trim( (string) $value );
+					}
+				}
+			}
+		}
+
+		$generic_otel_headers = $get_env( 'OTEL_EXPORTER_OTLP_HEADERS' );
+		if ( null !== $generic_otel_headers && '' !== trim( $generic_otel_headers ) ) {
+			$headers = array_merge( $headers, OtlpTransport::parse_headers_string( $generic_otel_headers ) );
+		}
+
+		$signal_headers_var = OtlpTransport::SIGNAL_LOGS === $otlp_signal
+			? 'OTEL_EXPORTER_OTLP_LOGS_HEADERS'
+			: 'OTEL_EXPORTER_OTLP_TRACES_HEADERS';
+
+		$signal_headers = $get_env( $signal_headers_var );
+		if ( null !== $signal_headers && '' !== trim( $signal_headers ) ) {
+			$headers = array_merge( $headers, OtlpTransport::parse_headers_string( $signal_headers ) );
+		}
+
+		$wp_cli_headers = $get_env( 'WP_CLI_TELEMETRY_OTLP_HEADERS' );
+		if ( null !== $wp_cli_headers && '' !== trim( $wp_cli_headers ) ) {
+			$headers = array_merge( $headers, OtlpTransport::parse_headers_string( $wp_cli_headers ) );
+		}
+
+		return $headers;
 	}
 
 	/**

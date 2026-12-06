@@ -4,34 +4,36 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Integration;
 
-use PHPUnit\Framework\TestCase;
 use WP_CLI\Telemetry\Config;
 use WP_CLI\Telemetry\Dispatcher;
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\EventCollector;
 use WP_CLI\Telemetry\Storage;
+use WP_CLI\Tests\TestCase;
 
 final class BackgroundFlushTest extends TestCase {
 
 	private string $temp_dir;
 
-	protected function setUp(): void {
+	protected function set_up(): void {
+		parent::set_up();
 		$this->temp_dir = sys_get_temp_dir() . '/wp-cli-telemetry-int-' . bin2hex( random_bytes( 6 ) );
 		mkdir( $this->temp_dir, 0700, true );
 	}
 
-	protected function tearDown(): void {
+	protected function tear_down(): void {
 		$this->remove_directory( $this->temp_dir );
+		parent::tear_down();
 	}
 
-	public function test_detached_background_worker_delivers_event_to_live_http_server(): void {
+	public function test_detached_background_worker_delivers_otlp_trace_to_live_http_server(): void {
 		$capture_file = $this->temp_dir . '/captured.json';
 		$router_file  = $this->temp_dir . '/router.php';
 
 		file_put_contents(
 			$router_file,
 			sprintf(
-				'<?php file_put_contents(%s, file_get_contents("php://input")); http_response_code(202); echo "ok";',
+				'<?php file_put_contents(%s, json_encode(["uri" => $_SERVER["REQUEST_URI"] ?? "", "body" => file_get_contents("php://input")])); http_response_code(200); echo "{}";',
 				var_export( $capture_file, true )
 			)
 		);
@@ -66,8 +68,8 @@ final class BackgroundFlushTest extends TestCase {
 
 			$config = Config::from_sources(
 				[
-					'transport'      => 'http',
-					'endpoint'       => sprintf( 'http://127.0.0.1:%d/collect', $port ),
+					'transport'      => 'otlp',
+					'endpoint'       => sprintf( 'http://127.0.0.1:%d', $port ),
 					'mode'           => 'async',
 					'flush_interval' => 0,
 					'timeout'        => 2.0,
@@ -109,14 +111,25 @@ final class BackgroundFlushTest extends TestCase {
 
 			$this->assertFileExists( $capture_file, 'Background worker did not deliver payload to HTTP server.' );
 
-			$raw     = (string) file_get_contents( $capture_file );
-			$decoded = json_decode( $raw, true );
+			$envelope = json_decode( (string) file_get_contents( $capture_file ), true );
+			$this->assertIsArray( $envelope );
+			$this->assertSame( '/v1/traces', $envelope['uri'] );
+			$this->assertIsString( $envelope['body'] );
 
+			$decoded = json_decode( $envelope['body'], true );
 			$this->assertIsArray( $decoded );
-			$this->assertSame( Event::SCHEMA_VERSION, $decoded['schema_version'] );
-			$this->assertCount( 1, $decoded['events'] );
-			$this->assertSame( 'core version', $decoded['events'][0]['command']['name'] );
-			$this->assertSame( [ 'extra' ], $decoded['events'][0]['command']['flags'] );
+			$this->assertArrayHasKey( 'resourceSpans', $decoded );
+			$this->assertIsArray( $decoded['resourceSpans'] );
+			$this->assertCount( 1, $decoded['resourceSpans'] );
+			$resource_span = $decoded['resourceSpans'][0];
+			$this->assertIsArray( $resource_span );
+			$this->assertIsArray( $resource_span['scopeSpans'] );
+			$scope_span = $resource_span['scopeSpans'][0];
+			$this->assertIsArray( $scope_span );
+			$this->assertIsArray( $scope_span['spans'] );
+			$span = $scope_span['spans'][0];
+			$this->assertIsArray( $span );
+			$this->assertSame( 'wp core version', $span['name'] );
 			$this->assertSame( 0, $storage->get_queue_count() );
 		} finally {
 			proc_terminate( $server );
@@ -155,6 +168,7 @@ final class BackgroundFlushTest extends TestCase {
 		$this->assertSame( 0, $preview_result['exit_code'], $preview_result['stderr'] );
 		$preview = json_decode( $preview_result['stdout'], true );
 		$this->assertIsArray( $preview );
+		$this->assertIsArray( $preview['command'] );
 		$this->assertSame( 'core update', $preview['command']['name'] );
 		$this->assertFileDoesNotExist( $events_jsonl );
 
@@ -171,6 +185,8 @@ final class BackgroundFlushTest extends TestCase {
 
 		$recorded = json_decode( $lines[0], true );
 		$this->assertIsArray( $recorded );
+		$this->assertIsArray( $recorded['command'] );
+		$this->assertIsArray( $recorded['wordpress'] );
 		$this->assertSame( 'cli version', $recorded['command']['name'] );
 		$this->assertSame( 'core', $recorded['command']['type'] );
 		$this->assertSame( 'success', $recorded['command']['outcome'] );

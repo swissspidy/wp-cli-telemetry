@@ -84,6 +84,14 @@ final class TelemetryCommand extends WP_CLI_Command {
 				'value'   => $endpoint,
 			],
 			[
+				'setting' => 'otlp_signal',
+				'value'   => $config->otlp_signal,
+			],
+			[
+				'setting' => 'otlp_headers',
+				'value'   => $this->format_masked_headers( $config->otlp_headers ),
+			],
+			[
 				'setting' => 'api_key',
 				'value'   => PrivacySanitizer::mask_secret( $config->api_key ),
 			],
@@ -347,7 +355,10 @@ final class TelemetryCommand extends WP_CLI_Command {
 				$config->storage_dir,
 				$config->timeout,
 				$config->flush_interval,
-				$config->max_queue_size
+				$config->max_queue_size,
+				$config->otlp_signal,
+				$config->otlp_headers,
+				$config->otlp_endpoint_is_signal_specific
 			);
 		}
 
@@ -451,5 +462,24 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		return 'Active';
+	}
+
+	/**
+	 * Format OTLP headers with masked values for safe terminal display.
+	 *
+	 * @param array<string, string> $headers Configured OTLP headers.
+	 * @return string
+	 */
+	private function format_masked_headers( array $headers ): string {
+		if ( [] === $headers ) {
+			return '(none)';
+		}
+
+		$parts = [];
+		foreach ( $headers as $name => $value ) {
+			$parts[] = $name . '=' . PrivacySanitizer::mask_secret( $value );
+		}
+
+		return implode( ', ', $parts );
 	}
 }

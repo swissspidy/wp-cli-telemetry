@@ -4,8 +4,8 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use WP_CLI\Telemetry\Telemetry;
+use WP_CLI\Tests\TestCase;
 
 final class TelemetryTest extends TestCase {
 

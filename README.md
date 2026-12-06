@@ -1,8 +1,8 @@
 # WP-CLI Telemetry
 
-Opt-in anonymous usage telemetry for [WP-CLI](https://wp-cli.org/).
+Opt-in anonymous usage telemetry for [WP-CLI](https://wp-cli.org/), built on [OpenTelemetry (OTLP/HTTP JSON)](https://opentelemetry.io/docs/specs/otlp/) with zero third-party runtime dependencies.
 
-Installing this WP-CLI package lets users opt in to sharing strictly anonymized usage statistics—commands run, flag names used, execution outcomes, WP-CLI configuration shape, PHP/OS/CI/container environments, and WordPress version metadata—with **zero impact on command latency** and **strict privacy guarantees**.
+Installing this WP-CLI package lets users opt in to sharing strictly anonymized usage statistics—commands run, flag names used, execution outcomes and durations, WP-CLI configuration shape, PHP/OS/CI/container environments, and WordPress version metadata—with **zero impact on command latency** and **strict privacy guarantees**.
 
 ## Requirements
 
@@ -32,38 +32,57 @@ wp package uninstall swissspidy/wp-cli-telemetry
 
 ## Choosing a Telemetry Backend
 
-There is no single universal standard for CLI telemetry—different projects choose different tradeoffs between simplicity, cost, privacy, and querying power. This package ships with a pluggable `TransportInterface` and **five built-in transports** so you can connect whichever backend fits best:
+By default, this package exports standard **OpenTelemetry (OTLP/HTTP JSON)** (`POST /v1/traces` or `POST /v1/logs`), so you aren't locked into a single analytics vendor. It also includes pluggable adapters for other common backends via `TransportInterface`:
 
 | Transport | Best For | Notes |
 | --- | --- | --- |
-| **`http`** (Recommended for OSS projects) | Self-hosted collector (Cloudflare Worker + Analytics Engine / ClickHouse / Postgres) | Full control of your data, no client-side third-party secrets, full nested JSON schema, native batching. Same pattern used by Astro, Next.js, and Homebrew. |
-| **`posthog`** | Turnkey product & CLI analytics (Cloud EU/US or self-hosted) | Industry favorite for modern CLIs. Free generous tier, rich SQL/funnel dashboards, uses public write-only project token (`phc_*`), sets `$process_person_profile: false` for anonymous events. |
-| **`ga4`** | Teams already standardized on Google Analytics 4 | Uses GA4 Measurement Protocol v2 (`/mp/collect` & `/debug/mp/collect`). Automatically enforces GA4's 25-event batch limit, 25-param limit, 100-char value limit, and `engagement_time_msec`. Note: requires registering custom dimensions in GA4 Admin to view parameters in Explorations. |
-| **`plausible`** | Cookieless, GDPR-first web/CLI analytics (Cloud or self-hosted) | Zero persistent user IDs or cookies; sends custom events + `props` to `/api/event`. |
-| **`file`** | Local auditing, debugging, or custom offline ETL pipelines | Appends newline-delimited JSON (`events.jsonl`, mode `0600`) locally. |
+| **`otlp`** *(Default)* | Vendor-neutral open standard (Grafana Cloud, Axiom, Honeycomb, SigNoz, ClickHouse, Datadog, or self-hosted OpenTelemetry Collector / proxy Worker) | Emits standard OTLP/HTTP JSON (`resourceSpans` or `resourceLogs`) with semantic conventions, native batching, and full support for `OTEL_EXPORTER_OTLP_*` env vars. Zero OTel SDK dependencies. |
+| **`http`** | Custom JSON collector (e.g. Cloudflare Worker + Analytics Engine / D1) | Sends the package's canonical nested JSON schema in batches with optional Bearer auth. |
+| **`posthog`** | Turnkey product & CLI analytics (Cloud EU/US or self-hosted) | Uses PostHog `/batch/` API with `$process_person_profile: false` for anonymous events. |
+| **`ga4`** | Teams standardized on Google Analytics 4 | Uses GA4 Measurement Protocol v2 (`/mp/collect` & `/debug/mp/collect`). Automatically enforces GA4's 25-event batch limit, 25-param limit, 100-char value limit, and `engagement_time_msec`. |
+| **`plausible`** | Cookieless, GDPR-first analytics (Cloud or self-hosted) | Sends custom events + `props` to `/api/event`. |
+| **`file`** | Local auditing, debugging, or offline ETL pipelines | Appends newline-delimited JSON (`events.jsonl`, mode `0600`) locally. |
 
 ### Configuration Examples
 
-Configure via `~/.wp-cli/config.yml`, project `wp-cli.yml`, or environment variables (`WP_CLI_TELEMETRY_*`).
+Configure via `~/.wp-cli/config.yml`, project `wp-cli.yml`, standard `OTEL_EXPORTER_OTLP_*` environment variables, or `WP_CLI_TELEMETRY_*` environment variables.
 
-#### 1. Generic JSON HTTP Collector (`http`)
+#### 1. OpenTelemetry (`otlp`, default)
+
+Works directly with standard OpenTelemetry environment variables:
+
+```bash
+# Send OTLP/HTTP JSON traces to an OpenTelemetry Collector, Grafana Cloud, Axiom, Honeycomb, etc.
+export OTEL_EXPORTER_OTLP_ENDPOINT="https://otlp.example.com"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20your-token"
+
+# Or emit OTLP LogRecords / Events (/v1/logs) instead of Traces (/v1/traces):
+export WP_CLI_TELEMETRY_OTLP_SIGNAL="logs"
+```
+
+Or via `wp-cli.yml` / `~/.wp-cli/config.yml`:
 
 ```yaml
-# ~/.wp-cli/config.yml or wp-cli.yml
+telemetry:
+  transport: otlp
+  endpoint: https://otlp.example.com
+  otlp_signal: traces # or "logs"
+  otlp_headers:
+    Authorization: Bearer your-token
+```
+
+> **Tip for public community telemetry:** Don't embed a raw backend ingest token in a publicly distributed package. Point `endpoint` at an OpenTelemetry Collector or a lightweight Cloudflare Worker reverse-proxy that rate-limits traffic and injects your backend's `Authorization` header server-side before forwarding to Grafana Cloud, Axiom, Honeycomb, or ClickHouse.
+
+#### 2. Generic JSON HTTP Collector (`http`)
+
+```yaml
 telemetry:
   transport: http
   endpoint: https://telemetry.example.com/v1/events
   api_key: optional-bearer-token
 ```
 
-Or via environment variables:
-
-```bash
-export WP_CLI_TELEMETRY_TRANSPORT=http
-export WP_CLI_TELEMETRY_ENDPOINT=https://telemetry.example.com/v1/events
-```
-
-#### 2. PostHog (`posthog`)
+#### 3. PostHog (`posthog`)
 
 ```yaml
 telemetry:
@@ -72,7 +91,7 @@ telemetry:
   api_key: phc_your_project_api_key
 ```
 
-#### 3. Google Analytics 4 (`ga4`)
+#### 4. Google Analytics 4 (`ga4`)
 
 ```yaml
 telemetry:
@@ -87,7 +106,7 @@ Verify your GA4 payload against Google's validation endpoint directly from the t
 wp telemetry test --validate
 ```
 
-#### 4. Plausible Analytics (`plausible`)
+#### 5. Plausible Analytics (`plausible`)
 
 ```yaml
 telemetry:
@@ -96,7 +115,7 @@ telemetry:
   endpoint: https://plausible.io # or self-hosted URL
 ```
 
-#### 5. Local File Audit Log (`file`)
+#### 6. Local File Audit Log (`file`)
 
 ```yaml
 telemetry:
@@ -112,9 +131,18 @@ Environment variables take precedence over `wp-cli.yml` and local preferences:
 | --- | --- | --- |
 | `DO_NOT_TRACK` | _(unset)_ | Set to `1` or `true` to disable telemetry (per [donottrack.sh](https://donottrack.sh/)). |
 | `WP_CLI_TELEMETRY_DISABLED` | _(unset)_ | Set to `1` or `true` to disable telemetry. |
-| `WP_CLI_TELEMETRY_TRANSPORT` | `http` | Backend transport: `http`, `posthog`, `ga4`, `plausible`, `file`, or `null`. |
+| `WP_CLI_TELEMETRY_TRANSPORT` | `otlp` | Backend transport: `otlp`, `http`, `posthog`, `ga4`, `plausible`, `file`, or `null`. |
 | `WP_CLI_TELEMETRY_ENDPOINT` | _(empty)_ | Collector URL, PostHog/Plausible host, or file path. |
-| `WP_CLI_TELEMETRY_API_KEY` | _(empty)_ | Bearer token (`http`), Project API key (`posthog`), or API secret (`ga4`). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(empty)_ | Standard OTel base endpoint (appends `/v1/traces` or `/v1/logs`). |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | _(empty)_ | Signal-specific OTLP traces URL (used verbatim). |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | _(empty)_ | Signal-specific OTLP logs URL (used verbatim). |
+| `OTEL_EXPORTER_OTLP_HEADERS` | _(empty)_ | Comma-separated W3C Baggage OTLP headers (`key1=val1,key2=val2`). |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | _(empty)_ | Signal-specific OTLP trace headers. |
+| `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | _(empty)_ | Signal-specific OTLP log headers. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | _(empty)_ | Standard OTel request timeout in milliseconds. |
+| `WP_CLI_TELEMETRY_OTLP_SIGNAL` | `traces` | OTLP signal type: `traces` (`/v1/traces`) or `logs` (`/v1/logs`). |
+| `WP_CLI_TELEMETRY_OTLP_HEADERS` | _(empty)_ | Additional OTLP headers (overrides `OTEL_EXPORTER_OTLP_*_HEADERS`). |
+| `WP_CLI_TELEMETRY_API_KEY` | _(empty)_ | Bearer token (`otlp`/`http`), Project API key (`posthog`), or API secret (`ga4`). |
 | `WP_CLI_TELEMETRY_MEASUREMENT_ID` | _(empty)_ | GA4 Measurement ID (`G-XXXXXXXXXX`). |
 | `WP_CLI_TELEMETRY_DOMAIN` | _(empty)_ | Site domain for Plausible Analytics. |
 | `WP_CLI_TELEMETRY_MODE` | `async` | `async` (detached background worker) or `sync` (send inline on shutdown). |
@@ -155,7 +183,7 @@ wp telemetry clear
 
 1. **Zero command latency (`async` mode):** On PHP shutdown, the package appends a single anonymized JSON line to `~/.wp-cli/telemetry/queue.jsonl` (using `flock` and `0600` permissions) and spawns a lightweight detached background PHP worker (`bin/flush.php`) that drains and batches the queue without loading WordPress or WP-CLI.
 2. **Never breaks WP-CLI:** All collection, file I/O, and HTTP delivery errors are safely isolated and never print to stdout/stderr (preserving piped JSON/CSV output like `wp post list --format=json | jq`).
-3. **No secrets in process lists:** Background workers read transport configuration from a `0600` file rather than CLI arguments so API keys never appear in `ps`.
+3. **No secrets in process lists:** Background workers read transport configuration from a `0600` file rather than CLI arguments so API keys and OTLP headers never appear in `ps`.
 4. **Offline resilience:** If a flush fails (offline or backend unreachable), unsent events are safely re-queued up to `max_queue_size`.
 
 ## Privacy
@@ -175,11 +203,18 @@ use WP_CLI\Telemetry\Telemetry;
 Telemetry::instance()->set_custom_transport( new MyCustomTransport() );
 ```
 
-## Development
+## Development & Testing
+
+This package mirrors the official WP-CLI package testing and CI setup (`wp-cli/wp-cli-tests`):
 
 ```bash
 composer install
-composer test     # runs lint, phpcs, phpstan (level 9), and phpunit
+composer lint
+composer lint-gherkin
+composer phpcs
+composer phpstan
+composer phpunit
+composer prepare-tests && composer behat
 ```
 
 ## License

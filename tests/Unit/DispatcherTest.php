@@ -4,7 +4,6 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use WP_CLI\Telemetry\Config;
 use WP_CLI\Telemetry\Dispatcher;
 use WP_CLI\Telemetry\Event;
@@ -13,17 +12,20 @@ use WP_CLI\Telemetry\Http\HttpResponse;
 use WP_CLI\Telemetry\Storage;
 use WP_CLI\Telemetry\Tests\FakeHttpClient;
 use WP_CLI\Telemetry\Transport\HttpTransport;
+use WP_CLI\Tests\TestCase;
 
 final class DispatcherTest extends TestCase {
 
 	private string $temp_dir;
 
-	protected function setUp(): void {
+	protected function set_up(): void {
+		parent::set_up();
 		$this->temp_dir = sys_get_temp_dir() . '/wp-cli-telemetry-dispatch-' . bin2hex( random_bytes( 6 ) );
 	}
 
-	protected function tearDown(): void {
+	protected function tear_down(): void {
 		$this->remove_directory( $this->temp_dir );
+		parent::tear_down();
 	}
 
 	public function test_disabled_config_does_not_enqueue_or_send(): void {

@@ -7,6 +7,7 @@
     "wp-cli-package",
     "wordpress",
     "telemetry",
+    "opentelemetry",
     "analytics",
     "cli"
   ],
@@ -67,16 +68,25 @@
   "minimum-stability": "dev",
   "prefer-stable": true,
   "scripts": {
+    "behat": "run-behat-tests",
+    "behat-rerun": "rerun-behat-tests",
     "lint": "run-linter-tests",
+    "lint-gherkin": "run-gherkin-lint-tests",
     "phpcs": "run-phpcs-tests",
-    "phpcbf": "run-phpcbf-cleanup",
     "phpstan": "run-phpstan-tests",
     "phpunit": "run-php-unit-tests",
+    "phpcbf": "run-phpcbf-cleanup",
+    "prepare-tests": "install-package-tests",
     "test": [
       "@lint",
+      "@lint-gherkin",
       "@phpcs",
       "@phpstan",
-      "@phpunit"
+      "@phpunit",
+      "@behat"
     ]
+  },
+  "support": {
+    "issues": "https://github.com/swissspidy/wp-cli-telemetry/issues"
   }
 }

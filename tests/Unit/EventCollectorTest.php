@@ -4,9 +4,9 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\EventCollector;
+use WP_CLI\Tests\TestCase;
 
 final class EventCollectorTest extends TestCase {
 
