@@ -1,0 +1,309 @@
+<?php
+
+declare( strict_types=1 );
+
+namespace WP_CLI\Telemetry\Tests\Integration;
+
+use WP_CLI\Telemetry\Config;
+use WP_CLI\Telemetry\Dispatcher;
+use WP_CLI\Telemetry\Event;
+use WP_CLI\Telemetry\EventCollector;
+use WP_CLI\Telemetry\Storage;
+use WP_CLI\Tests\TestCase;
+
+final class BackgroundFlushTest extends TestCase {
+
+	private string $temp_dir;
+
+	protected function set_up(): void {
+		parent::set_up();
+		$this->temp_dir = sys_get_temp_dir() . '/wp-cli-telemetry-int-' . bin2hex( random_bytes( 6 ) );
+		mkdir( $this->temp_dir, 0700, true );
+	}
+
+	protected function tear_down(): void {
+		$this->remove_directory( $this->temp_dir );
+		parent::tear_down();
+	}
+
+	public function test_detached_background_worker_delivers_otlp_trace_to_live_http_server(): void {
+		$capture_file = $this->temp_dir . '/captured.json';
+		$router_file  = $this->temp_dir . '/router.php';
+
+		file_put_contents(
+			$router_file,
+			sprintf(
+				'<?php file_put_contents(%s, json_encode(["uri" => $_SERVER["REQUEST_URI"] ?? "", "body" => file_get_contents("php://input")])); http_response_code(200); echo "{}";',
+				var_export( $capture_file, true )
+			)
+		);
+
+		$port = $this->find_free_port();
+		$cmd  = sprintf(
+			'%s -S 127.0.0.1:%d %s',
+			escapeshellarg( PHP_BINARY ),
+			$port,
+			escapeshellarg( $router_file )
+		);
+
+		$server = proc_open(
+			$cmd,
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'pipe', 'w' ],
+			],
+			$pipes
+		);
+		$this->assertIsResource( $server );
+
+		try {
+			// Wait briefly for PHP built-in server to bind.
+			$ready = $this->wait_for_port( $port, 3.0 );
+			$this->assertTrue( $ready, 'Test HTTP server failed to start.' );
+
+			$storage_dir = $this->temp_dir . '/state';
+			$storage     = new Storage( $storage_dir );
+			$dispatcher  = new Dispatcher( $storage );
+
+			$config = Config::from_sources(
+				[
+					'transport'      => 'otlp',
+					'endpoint'       => sprintf( 'http://127.0.0.1:%d', $port ),
+					'mode'           => 'async',
+					'flush_interval' => 0,
+					'timeout'        => 2.0,
+				],
+				[],
+				[],
+				$storage_dir
+			);
+
+			$collector = new EventCollector();
+			$event     = $collector->collect(
+				$storage->get_or_create_client_id(),
+				Event::NAME_COMMAND_EXECUTED,
+				'core version',
+				0,
+				[ 'extra' => true ],
+				[ 'extra' ],
+				42,
+				'success',
+				false,
+				null,
+				[],
+				[ 'loaded' => false ],
+				[ 'SHELL' => '/bin/bash' ]
+			);
+
+			$start = microtime( true );
+			$dispatcher->dispatch( $event, $config );
+			$elapsed = microtime( true ) - $start;
+
+			// Parent dispatch must return quickly (non-blocking).
+			$this->assertLessThan( 1.0, $elapsed );
+
+			// Poll briefly for background worker completion.
+			$deadline = microtime( true ) + 5.0;
+			while ( ! is_file( $capture_file ) && microtime( true ) < $deadline ) {
+				usleep( 50_000 );
+			}
+
+			$this->assertFileExists( $capture_file, 'Background worker did not deliver payload to HTTP server.' );
+
+			$envelope = json_decode( (string) file_get_contents( $capture_file ), true );
+			$this->assertIsArray( $envelope );
+			$this->assertSame( '/v1/traces', $envelope['uri'] );
+			$this->assertIsString( $envelope['body'] );
+
+			$decoded = json_decode( $envelope['body'], true );
+			$this->assertIsArray( $decoded );
+			$this->assertArrayHasKey( 'resourceSpans', $decoded );
+			$this->assertIsArray( $decoded['resourceSpans'] );
+			$this->assertCount( 1, $decoded['resourceSpans'] );
+			$resource_span = $decoded['resourceSpans'][0];
+			$this->assertIsArray( $resource_span );
+			$this->assertIsArray( $resource_span['scopeSpans'] );
+			$scope_span = $resource_span['scopeSpans'][0];
+			$this->assertIsArray( $scope_span );
+			$this->assertIsArray( $scope_span['spans'] );
+			$span = $scope_span['spans'][0];
+			$this->assertIsArray( $span );
+			$this->assertSame( 'wp core version', $span['name'] );
+			$this->assertSame( 0, $storage->get_queue_count() );
+		} finally {
+			proc_terminate( $server );
+			foreach ( $pipes as $pipe ) {
+				fclose( $pipe );
+			}
+			proc_close( $server );
+		}
+	}
+
+	public function test_wp_cli_end_to_end_command_tracking_and_management_commands(): void {
+		$wp_bin       = dirname( __DIR__, 2 ) . '/vendor/wp-cli/wp-cli/php/boot-fs.php';
+		$entrypoint   = dirname( __DIR__, 2 ) . '/telemetry.php';
+		$storage_dir  = $this->temp_dir . '/wp-cli-state';
+		$events_jsonl = $this->temp_dir . '/recorded-events.jsonl';
+
+		$env = array_merge(
+			$_ENV,
+			[
+				'WP_CLI_TELEMETRY_DIR'       => $storage_dir,
+				'WP_CLI_TELEMETRY_TRANSPORT' => 'file',
+				'WP_CLI_TELEMETRY_ENDPOINT'  => $events_jsonl,
+				'WP_CLI_TELEMETRY_MODE'      => 'sync',
+			]
+		);
+
+		// 1. Verify `wp telemetry status --format=json` works and does NOT track itself.
+		$status_result = $this->run_wp( $wp_bin, $entrypoint, [ 'telemetry', 'status', '--format=json' ], $env );
+		$this->assertSame( 0, $status_result['exit_code'], $status_result['stderr'] );
+		$status_rows = json_decode( $status_result['stdout'], true );
+		$this->assertIsArray( $status_rows );
+		$this->assertFileDoesNotExist( $events_jsonl );
+
+		// 2. Verify `wp telemetry preview` outputs valid canonical JSON without writing events.
+		$preview_result = $this->run_wp( $wp_bin, $entrypoint, [ 'telemetry', 'preview', '--command=core update' ], $env );
+		$this->assertSame( 0, $preview_result['exit_code'], $preview_result['stderr'] );
+		$preview = json_decode( $preview_result['stdout'], true );
+		$this->assertIsArray( $preview );
+		$this->assertIsArray( $preview['command'] );
+		$this->assertSame( 'core update', $preview['command']['name'] );
+		$this->assertFileDoesNotExist( $events_jsonl );
+
+		// 3. Run a real core WP-CLI command (`wp cli version`) and verify an event is captured cleanly.
+		$cli_result = $this->run_wp( $wp_bin, $entrypoint, [ 'cli', 'version' ], $env );
+		$this->assertSame( 0, $cli_result['exit_code'], $cli_result['stderr'] );
+		$this->assertStringContainsString( 'WP-CLI', $cli_result['stdout'] );
+		$this->assertSame( '', trim( $cli_result['stderr'] ) );
+
+		$this->assertFileExists( $events_jsonl );
+		$lines = file( $events_jsonl, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		$this->assertIsArray( $lines );
+		$this->assertCount( 1, $lines );
+
+		$recorded = json_decode( $lines[0], true );
+		$this->assertIsArray( $recorded );
+		$this->assertIsArray( $recorded['command'] );
+		$this->assertIsArray( $recorded['wordpress'] );
+		$this->assertSame( 'cli version', $recorded['command']['name'] );
+		$this->assertSame( 'core', $recorded['command']['type'] );
+		$this->assertSame( 'success', $recorded['command']['outcome'] );
+		$this->assertFalse( $recorded['wordpress']['loaded'] );
+
+		// 4. Disable telemetry via `wp telemetry disable` and ensure subsequent commands are NOT recorded.
+		$disable_result = $this->run_wp( $wp_bin, $entrypoint, [ 'telemetry', 'disable' ], $env );
+		$this->assertSame( 0, $disable_result['exit_code'], $disable_result['stderr'] );
+
+		$cli_result_2 = $this->run_wp( $wp_bin, $entrypoint, [ 'cli', 'version' ], $env );
+		$this->assertSame( 0, $cli_result_2['exit_code'], $cli_result_2['stderr'] );
+
+		$lines_after = file( $events_jsonl, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		$this->assertIsArray( $lines_after );
+		$this->assertCount( 1, $lines_after );
+	}
+
+	/**
+	 * @param array<int, string>    $args
+	 * @param array<string, mixed>  $env
+	 * @return array{exit_code: int, stdout: string, stderr: string}
+	 */
+	private function run_wp( string $wp_bin, string $entrypoint, array $args, array $env ): array {
+		$cmd_parts = array_merge(
+			[
+				escapeshellarg( PHP_BINARY ),
+				escapeshellarg( $wp_bin ),
+				escapeshellarg( '--require=' . $entrypoint ),
+				'--no-color',
+			],
+			array_map( 'escapeshellarg', $args )
+		);
+
+		$clean_env = [];
+		foreach ( $env as $k => $v ) {
+			if ( is_scalar( $v ) ) {
+				$clean_env[ (string) $k ] = (string) $v;
+			}
+		}
+
+		// Ensure PATH is available for sub-processes.
+		if ( ! isset( $clean_env['PATH'] ) && false !== getenv( 'PATH' ) ) {
+			$clean_env['PATH'] = (string) getenv( 'PATH' );
+		}
+
+		$process = proc_open(
+			implode( ' ', $cmd_parts ),
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'pipe', 'w' ],
+			],
+			$pipes,
+			dirname( __DIR__, 2 ),
+			$clean_env
+		);
+		$this->assertIsResource( $process );
+
+		fclose( $pipes[0] );
+		$stdout = (string) stream_get_contents( $pipes[1] );
+		$stderr = (string) stream_get_contents( $pipes[2] );
+		fclose( $pipes[1] );
+		fclose( $pipes[2] );
+		$exit_code = proc_close( $process );
+
+		return [
+			'exit_code' => $exit_code,
+			'stdout'    => $stdout,
+			'stderr'    => $stderr,
+		];
+	}
+
+	private function find_free_port(): int {
+		$socket = stream_socket_server( 'tcp://127.0.0.1:0' );
+		$this->assertIsResource( $socket );
+		$name = (string) stream_socket_get_name( $socket, false );
+		fclose( $socket );
+
+		$parts = explode( ':', $name );
+		return (int) end( $parts );
+	}
+
+	private function wait_for_port( int $port, float $timeout ): bool {
+		$deadline = microtime( true ) + $timeout;
+		while ( microtime( true ) < $deadline ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Polling for local test server readiness.
+			$fp = @fsockopen( '127.0.0.1', $port, $errno, $errstr, 0.1 );
+			if ( is_resource( $fp ) ) {
+				fclose( $fp );
+				return true;
+			}
+			usleep( 50_000 );
+		}
+
+		return false;
+	}
+
+	private function remove_directory( string $dir ): void {
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+
+		$items = scandir( $dir );
+		if ( is_array( $items ) ) {
+			foreach ( $items as $item ) {
+				if ( '.' === $item || '..' === $item ) {
+					continue;
+				}
+				$path = $dir . '/' . $item;
+				if ( is_dir( $path ) ) {
+					$this->remove_directory( $path );
+				} else {
+					unlink( $path );
+				}
+			}
+		}
+
+		rmdir( $dir );
+	}
+}

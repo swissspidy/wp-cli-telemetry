@@ -1,0 +1,193 @@
+<?php
+
+declare( strict_types=1 );
+
+namespace WP_CLI\Telemetry\Tests\Unit;
+
+use WP_CLI\Telemetry\Config;
+use WP_CLI\Telemetry\Dispatcher;
+use WP_CLI\Telemetry\Event;
+use WP_CLI\Telemetry\EventCollector;
+use WP_CLI\Telemetry\Http\HttpResponse;
+use WP_CLI\Telemetry\Storage;
+use WP_CLI\Telemetry\Tests\FakeHttpClient;
+use WP_CLI\Telemetry\Transport\HttpTransport;
+use WP_CLI\Tests\TestCase;
+
+final class DispatcherTest extends TestCase {
+
+	private string $temp_dir;
+
+	protected function set_up(): void {
+		parent::set_up();
+		$this->temp_dir = sys_get_temp_dir() . '/wp-cli-telemetry-dispatch-' . bin2hex( random_bytes( 6 ) );
+	}
+
+	protected function tear_down(): void {
+		$this->remove_directory( $this->temp_dir );
+		parent::tear_down();
+	}
+
+	public function test_disabled_config_does_not_enqueue_or_send(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$http       = new FakeHttpClient();
+		$transport  = new HttpTransport( $http, 'https://collector.example/v1/events' );
+		$dispatcher = new Dispatcher( $storage, $transport );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'http',
+				'endpoint'  => 'https://collector.example/v1/events',
+				'mode'      => 'sync',
+			],
+			[],
+			[ 'DO_NOT_TRACK' => '1' ],
+			$this->temp_dir
+		);
+
+		$dispatcher->dispatch( $this->make_event( $storage ), $config );
+
+		$this->assertSame( 0, $storage->get_queue_count() );
+		$this->assertCount( 0, $http->requests );
+	}
+
+	public function test_sync_dispatch_sends_and_clears_queue(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$http       = new FakeHttpClient( [ new HttpResponse( 202 ) ] );
+		$transport  = new HttpTransport( $http, 'https://collector.example/v1/events' );
+		$dispatcher = new Dispatcher( $storage, $transport );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'http',
+				'endpoint'  => 'https://collector.example/v1/events',
+				'mode'      => 'sync',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$dispatcher->dispatch( $this->make_event( $storage ), $config );
+
+		$this->assertCount( 1, $http->requests );
+		$this->assertSame( 0, $storage->get_queue_count() );
+		$this->assertNotNull( $storage->get_last_flush_at() );
+	}
+
+	public function test_failed_flush_requeues_unsent_events(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$http       = new FakeHttpClient( [ new HttpResponse( 503, '', 'Service unavailable' ) ] );
+		$transport  = new HttpTransport( $http, 'https://collector.example/v1/events' );
+		$dispatcher = new Dispatcher( $storage, $transport );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'http',
+				'endpoint'  => 'https://collector.example/v1/events',
+				'mode'      => 'sync',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$dispatcher->dispatch( $this->make_event( $storage ), $config );
+
+		$this->assertCount( 1, $http->requests );
+		$this->assertSame( 1, $storage->get_queue_count() );
+		$this->assertNull( $storage->get_last_flush_at() );
+	}
+
+	public function test_flush_interval_throttles_worker_spawning(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$dispatcher = new Dispatcher( $storage );
+
+		$config = Config::from_sources(
+			[
+				'transport'      => 'http',
+				'endpoint'       => 'https://collector.example/v1/events',
+				'flush_interval' => 60,
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$this->assertTrue( $dispatcher->should_spawn_worker( $config ) );
+
+		$storage->record_flush_time( time() );
+		$this->assertFalse( $dispatcher->should_spawn_worker( $config ) );
+
+		$storage->record_flush_time( time() - 120 );
+		$this->assertTrue( $dispatcher->should_spawn_worker( $config ) );
+	}
+
+	public function test_file_transport_writes_directly_without_queueing(): void {
+		$output_file = $this->temp_dir . '/audit.jsonl';
+		$storage     = new Storage( $this->temp_dir );
+		$dispatcher  = new Dispatcher( $storage );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'file',
+				'endpoint'  => $output_file,
+				'mode'      => 'async',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$dispatcher->dispatch( $this->make_event( $storage ), $config );
+
+		$this->assertSame( 0, $storage->get_queue_count() );
+		$this->assertFileExists( $output_file );
+		$lines = file( $output_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
+		$this->assertIsArray( $lines );
+		$this->assertCount( 1, $lines );
+	}
+
+	private function make_event( Storage $storage ): Event {
+		$collector = new EventCollector();
+
+		return $collector->collect(
+			$storage->get_or_create_client_id(),
+			Event::NAME_COMMAND_EXECUTED,
+			'plugin list',
+			0,
+			[ 'format' => 'json' ],
+			[ 'format' ],
+			50,
+			'success',
+			false,
+			null,
+			[],
+			[ 'loaded' => false ],
+			[]
+		);
+	}
+
+	private function remove_directory( string $dir ): void {
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+
+		$items = scandir( $dir );
+		if ( is_array( $items ) ) {
+			foreach ( $items as $item ) {
+				if ( '.' === $item || '..' === $item ) {
+					continue;
+				}
+				$path = $dir . '/' . $item;
+				if ( is_dir( $path ) ) {
+					$this->remove_directory( $path );
+				} else {
+					unlink( $path );
+				}
+			}
+		}
+
+		rmdir( $dir );
+	}
+}
