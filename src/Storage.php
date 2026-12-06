@@ -1,0 +1,522 @@
+<?php
+/**
+ * Local file storage for anonymous client ID, preferences, and event queue.
+ *
+ * @package WP_CLI\Telemetry
+ */
+
+declare( strict_types=1 );
+
+namespace WP_CLI\Telemetry;
+
+/**
+ * Manages persistent state under `~/.wp-cli/telemetry/` using restricted file permissions (0600)
+ * and atomic advisory file locking (`flock`) to avoid race conditions across concurrent CLI runs.
+ */
+final class Storage {
+
+	private const CONFIG_FILENAME = 'config.json';
+	private const QUEUE_FILENAME  = 'queue.jsonl';
+	private const LOCK_FILENAME   = 'flush.lock';
+	private const WORKER_FILENAME = 'worker-config.json';
+
+	/**
+	 * Constructor.
+	 *
+	 * @param string $directory      Storage directory path.
+	 * @param int    $max_queue_size Maximum number of queued events retained on disk.
+	 */
+	public function __construct(
+		private string $directory,
+		private int $max_queue_size = Config::DEFAULT_MAX_QUEUE_SIZE
+	) {}
+
+	/**
+	 * Return the storage directory path.
+	 *
+	 * @return string
+	 */
+	public function get_directory(): string {
+		return $this->directory;
+	}
+
+	/**
+	 * Return the path to the local config.json file.
+	 *
+	 * @return string
+	 */
+	public function get_config_path(): string {
+		return rtrim( $this->directory, '/\\' ) . '/' . self::CONFIG_FILENAME;
+	}
+
+	/**
+	 * Return the path to the local queue.jsonl file.
+	 *
+	 * @return string
+	 */
+	public function get_queue_path(): string {
+		return rtrim( $this->directory, '/\\' ) . '/' . self::QUEUE_FILENAME;
+	}
+
+	/**
+	 * Return the path to the flush lock file.
+	 *
+	 * @return string
+	 */
+	public function get_lock_path(): string {
+		return rtrim( $this->directory, '/\\' ) . '/' . self::LOCK_FILENAME;
+	}
+
+	/**
+	 * Return the path to the restricted worker runtime configuration file.
+	 *
+	 * @return string
+	 */
+	public function get_worker_config_path(): string {
+		return rtrim( $this->directory, '/\\' ) . '/' . self::WORKER_FILENAME;
+	}
+
+	/**
+	 * Read the local config.json file as an associative array.
+	 *
+	 * @return array<string, mixed>
+	 */
+	public function read_config(): array {
+		$path = $this->get_config_path();
+		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+			return [];
+		}
+
+		$contents = @file_get_contents( $path );
+		if ( false === $contents || '' === trim( $contents ) ) {
+			return [];
+		}
+
+		$decoded = json_decode( $contents, true );
+		if ( ! is_array( $decoded ) ) {
+			return [];
+		}
+
+		/** @var array<string, mixed> $decoded */
+		return $decoded;
+	}
+
+	/**
+	 * Write the local config.json file atomically with 0600 permissions.
+	 *
+	 * @param array<string, mixed> $data Configuration data to persist.
+	 * @return bool
+	 */
+	public function write_config( array $data ): bool {
+		if ( ! $this->ensure_directory() ) {
+			return false;
+		}
+
+		$encoded = json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
+		if ( false === $encoded ) {
+			return false;
+		}
+
+		return $this->atomic_write( $this->get_config_path(), $encoded . "\n" );
+	}
+
+	/**
+	 * Get or generate the persistent anonymous random UUIDv4 client ID.
+	 *
+	 * @return string
+	 */
+	public function get_or_create_client_id(): string {
+		$config = $this->read_config();
+		if (
+			isset( $config['client_id'] )
+			&& is_string( $config['client_id'] )
+			&& 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $config['client_id'] )
+		) {
+			return $config['client_id'];
+		}
+
+		$client_id           = Event::generate_uuid_v4();
+		$config['client_id'] = $client_id;
+		$this->write_config( $config );
+
+		return $client_id;
+	}
+
+	/**
+	 * Replace the stored anonymous client ID with a fresh UUIDv4.
+	 *
+	 * @return string The new client ID.
+	 */
+	public function reset_client_id(): string {
+		$config              = $this->read_config();
+		$client_id           = Event::generate_uuid_v4();
+		$config['client_id'] = $client_id;
+		$this->write_config( $config );
+
+		return $client_id;
+	}
+
+	/**
+	 * Persist the local enabled/disabled user preference.
+	 *
+	 * @param bool $enabled Desired enabled state.
+	 * @return bool
+	 */
+	public function set_enabled( bool $enabled ): bool {
+		$config            = $this->read_config();
+		$config['enabled'] = $enabled;
+
+		return $this->write_config( $config );
+	}
+
+	/**
+	 * Return the Unix timestamp of the last successful flush, or null if never flushed.
+	 *
+	 * @return int|null
+	 */
+	public function get_last_flush_at(): ?int {
+		$config = $this->read_config();
+		if ( isset( $config['last_flush_at'] ) && is_int( $config['last_flush_at'] ) ) {
+			return $config['last_flush_at'];
+		}
+
+		return null;
+	}
+
+	/**
+	 * Record the Unix timestamp of a flush attempt.
+	 *
+	 * @param int|null $timestamp Unix timestamp (defaults to current time).
+	 * @return bool
+	 */
+	public function record_flush_time( ?int $timestamp = null ): bool {
+		$config                  = $this->read_config();
+		$config['last_flush_at'] = $timestamp ?? time();
+
+		return $this->write_config( $config );
+	}
+
+	/**
+	 * Write the temporary worker configuration JSON with 0600 permissions so secrets
+	 * are never exposed in process command-line arguments.
+	 *
+	 * @param Config $config Active telemetry configuration.
+	 * @return bool
+	 */
+	public function write_worker_config( Config $config ): bool {
+		if ( ! $this->ensure_directory() ) {
+			return false;
+		}
+
+		$encoded = json_encode( $config->to_worker_array(), JSON_UNESCAPED_SLASHES );
+		if ( false === $encoded ) {
+			return false;
+		}
+
+		return $this->atomic_write( $this->get_worker_config_path(), $encoded );
+	}
+
+	/**
+	 * Read the restricted worker configuration file.
+	 *
+	 * @return Config|null
+	 */
+	public function read_worker_config(): ?Config {
+		$path = $this->get_worker_config_path();
+		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+			return null;
+		}
+
+		$contents = @file_get_contents( $path );
+		if ( false === $contents || '' === trim( $contents ) ) {
+			return null;
+		}
+
+		$decoded = json_decode( $contents, true );
+		if ( ! is_array( $decoded ) ) {
+			return null;
+		}
+
+		/** @var array<string, mixed> $decoded */
+		return Config::from_worker_array( $decoded );
+	}
+
+	/**
+	 * Append a single event to the local JSONL queue, trimming oldest events if over capacity.
+	 *
+	 * @param Event $event Telemetry event to enqueue.
+	 * @return bool
+	 */
+	public function enqueue( Event $event ): bool {
+		if ( ! $this->ensure_directory() ) {
+			return false;
+		}
+
+		$encoded = json_encode( $event->to_array(), JSON_UNESCAPED_SLASHES );
+		if ( false === $encoded ) {
+			return false;
+		}
+
+		$path = $this->get_queue_path();
+		$fp   = @fopen( $path, 'c+b' );
+		if ( false === $fp ) {
+			return false;
+		}
+
+		try {
+			if ( ! flock( $fp, LOCK_EX ) ) {
+				return false;
+			}
+
+			$existing = stream_get_contents( $fp );
+			$lines    = [];
+			if ( is_string( $existing ) && '' !== trim( $existing ) ) {
+				$lines = array_values( array_filter( explode( "\n", trim( $existing ) ), static fn ( string $line ): bool => '' !== trim( $line ) ) );
+			}
+
+			$lines[] = $encoded;
+
+			if ( count( $lines ) > $this->max_queue_size ) {
+				$lines = array_slice( $lines, -$this->max_queue_size );
+			}
+
+			rewind( $fp );
+			ftruncate( $fp, 0 );
+			fwrite( $fp, implode( "\n", $lines ) . "\n" );
+			fflush( $fp );
+			flock( $fp, LOCK_UN );
+		} finally {
+			fclose( $fp );
+		}
+
+		@chmod( $path, 0600 );
+
+		return true;
+	}
+
+	/**
+	 * Atomically drain all valid events from the local queue and truncate the file.
+	 *
+	 * @return array<int, Event>
+	 */
+	public function drain_queue(): array {
+		$path = $this->get_queue_path();
+		if ( ! is_file( $path ) ) {
+			return [];
+		}
+
+		$fp = @fopen( $path, 'r+b' );
+		if ( false === $fp ) {
+			return [];
+		}
+
+		$events = [];
+
+		try {
+			if ( ! flock( $fp, LOCK_EX ) ) {
+				return [];
+			}
+
+			$contents = stream_get_contents( $fp );
+			rewind( $fp );
+			ftruncate( $fp, 0 );
+			fflush( $fp );
+			flock( $fp, LOCK_UN );
+
+			if ( is_string( $contents ) && '' !== trim( $contents ) ) {
+				foreach ( explode( "\n", trim( $contents ) ) as $line ) {
+					$trimmed = trim( $line );
+					if ( '' === $trimmed ) {
+						continue;
+					}
+
+					$decoded = json_decode( $trimmed, true );
+					if ( ! is_array( $decoded ) ) {
+						continue;
+					}
+
+					try {
+						/** @var array<string, mixed> $decoded */
+						$events[] = Event::from_array( $decoded );
+					} catch ( \InvalidArgumentException ) {
+						// Skip corrupted lines silently.
+						continue;
+					}
+				}
+			}
+		} finally {
+			fclose( $fp );
+		}
+
+		return $events;
+	}
+
+	/**
+	 * Re-prepend undelivered events back into the queue (respecting max_queue_size).
+	 *
+	 * @param array<int, Event> $events Events that could not be delivered.
+	 * @return bool
+	 */
+	public function requeue( array $events ): bool {
+		if ( [] === $events ) {
+			return true;
+		}
+
+		if ( ! $this->ensure_directory() ) {
+			return false;
+		}
+
+		$path = $this->get_queue_path();
+		$fp   = @fopen( $path, 'c+b' );
+		if ( false === $fp ) {
+			return false;
+		}
+
+		try {
+			if ( ! flock( $fp, LOCK_EX ) ) {
+				return false;
+			}
+
+			$existing_raw   = stream_get_contents( $fp );
+			$existing_lines = [];
+			if ( is_string( $existing_raw ) && '' !== trim( $existing_raw ) ) {
+				$existing_lines = array_values( array_filter( explode( "\n", trim( $existing_raw ) ), static fn ( string $line ): bool => '' !== trim( $line ) ) );
+			}
+
+			$requeued_lines = [];
+			foreach ( $events as $event ) {
+				$encoded = json_encode( $event->to_array(), JSON_UNESCAPED_SLASHES );
+				if ( false !== $encoded ) {
+					$requeued_lines[] = $encoded;
+				}
+			}
+
+			$merged = array_merge( $requeued_lines, $existing_lines );
+			if ( count( $merged ) > $this->max_queue_size ) {
+				$merged = array_slice( $merged, -$this->max_queue_size );
+			}
+
+			rewind( $fp );
+			ftruncate( $fp, 0 );
+			if ( [] !== $merged ) {
+				fwrite( $fp, implode( "\n", $merged ) . "\n" );
+			}
+			fflush( $fp );
+			flock( $fp, LOCK_UN );
+		} finally {
+			fclose( $fp );
+		}
+
+		@chmod( $path, 0600 );
+
+		return true;
+	}
+
+	/**
+	 * Count the number of currently queued events without modifying the queue.
+	 *
+	 * @return int
+	 */
+	public function get_queue_count(): int {
+		$path = $this->get_queue_path();
+		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+			return 0;
+		}
+
+		$contents = @file_get_contents( $path );
+		if ( false === $contents || '' === trim( $contents ) ) {
+			return 0;
+		}
+
+		$lines = array_filter( explode( "\n", trim( $contents ) ), static fn ( string $line ): bool => '' !== trim( $line ) );
+
+		return count( $lines );
+	}
+
+	/**
+	 * Clear all pending events from the local queue.
+	 *
+	 * @return int Number of cleared events.
+	 */
+	public function clear_queue(): int {
+		$events = $this->drain_queue();
+
+		return count( $events );
+	}
+
+	/**
+	 * Attempt to acquire an exclusive non-blocking flush lock.
+	 *
+	 * Returns the open file handle on success (caller MUST pass it to release_flush_lock()),
+	 * or null if another worker already holds the lock.
+	 *
+	 * @return resource|null
+	 */
+	public function acquire_flush_lock() {
+		if ( ! $this->ensure_directory() ) {
+			return null;
+		}
+
+		$fp = @fopen( $this->get_lock_path(), 'c+b' );
+		if ( false === $fp ) {
+			return null;
+		}
+
+		if ( ! flock( $fp, LOCK_EX | LOCK_NB ) ) {
+			fclose( $fp );
+			return null;
+		}
+
+		@chmod( $this->get_lock_path(), 0600 );
+
+		return $fp;
+	}
+
+	/**
+	 * Release a previously acquired flush lock handle.
+	 *
+	 * @param resource $handle Lock file handle from acquire_flush_lock().
+	 * @return void
+	 */
+	public function release_flush_lock( $handle ): void {
+		flock( $handle, LOCK_UN );
+		fclose( $handle );
+	}
+
+	/**
+	 * Ensure the storage directory exists with owner-only permissions (0700).
+	 *
+	 * @return bool
+	 */
+	private function ensure_directory(): bool {
+		if ( is_dir( $this->directory ) ) {
+			return true;
+		}
+
+		return @mkdir( $this->directory, 0700, true ) || is_dir( $this->directory );
+	}
+
+	/**
+	 * Write a file atomically via temporary file + rename with 0600 permissions.
+	 *
+	 * @param string $target_path Final destination file path.
+	 * @param string $content     File content.
+	 * @return bool
+	 */
+	private function atomic_write( string $target_path, string $content ): bool {
+		$tmp_path = $target_path . '.' . bin2hex( random_bytes( 6 ) ) . '.tmp';
+
+		if ( false === @file_put_contents( $tmp_path, $content, LOCK_EX ) ) {
+			return false;
+		}
+
+		@chmod( $tmp_path, 0600 );
+
+		if ( ! @rename( $tmp_path, $target_path ) ) {
+			@unlink( $tmp_path );
+			return false;
+		}
+
+		return true;
+	}
+}

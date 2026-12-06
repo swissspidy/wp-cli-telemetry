@@ -1,0 +1,358 @@
+<?php
+/**
+ * Privacy-first sanitizer for telemetry fields.
+ *
+ * @package WP_CLI\Telemetry
+ */
+
+declare( strict_types=1 );
+
+namespace WP_CLI\Telemetry;
+
+/**
+ * Ensures no PII, secrets, URLs, file paths, or arbitrary argument values are ever collected.
+ */
+final class PrivacySanitizer {
+
+	/**
+	 * Maximum length of a sanitized flag name.
+	 */
+	private const MAX_FLAG_LENGTH = 50;
+
+	/**
+	 * Maximum number of flag names recorded per invocation.
+	 */
+	private const MAX_FLAG_COUNT = 30;
+
+	/**
+	 * Sanitize a resolved command path.
+	 *
+	 * Custom (non-core) commands are replaced with "custom" unless the user
+	 * explicitly opted into `include_custom_commands`.
+	 *
+	 * @param string $command_path            Canonical command path.
+	 * @param bool   $include_custom_commands Whether to retain custom command names.
+	 * @return array{name: string, root: string, type: string}
+	 */
+	public static function sanitize_command( string $command_path, bool $include_custom_commands = false ): array {
+		$normalized = strtolower( trim( (string) preg_replace( '/\s+/', ' ', $command_path ) ) );
+
+		if ( '' === $normalized ) {
+			return [
+				'name' => 'unknown',
+				'root' => 'unknown',
+				'type' => 'custom',
+			];
+		}
+
+		$is_core = CoreCommands::is_core_command( $normalized );
+		$root    = CoreCommands::extract_root_command( $normalized );
+
+		if ( $is_core ) {
+			return [
+				'name' => self::clean_command_tokens( $normalized ),
+				'root' => self::clean_command_tokens( $root ),
+				'type' => 'core',
+			];
+		}
+
+		if ( $include_custom_commands ) {
+			$clean_name = self::clean_command_tokens( $normalized );
+			$clean_root = self::clean_command_tokens( $root );
+
+			return [
+				'name' => '' !== $clean_name ? $clean_name : 'custom',
+				'root' => '' !== $clean_root ? $clean_root : 'custom',
+				'type' => 'custom',
+			];
+		}
+
+		return [
+			'name' => 'custom',
+			'root' => 'custom',
+			'type' => 'custom',
+		];
+	}
+
+	/**
+	 * Sanitize associative argument (flag) names, discarding all values.
+	 *
+	 * When an explicit allowlist of synopsis flags is provided (and the command does not
+	 * accept arbitrary generic `--<field>=<value>` flags), unknown flags are omitted so
+	 * mistyped credentials or arbitrary keys are never transmitted.
+	 *
+	 * @param array<string, mixed>    $assoc_args            Associative arguments passed to the command.
+	 * @param array<int, string>|null $allowed_synopsis_keys Known flag names from command synopsis, or null when generic/unknown.
+	 * @param bool                    $is_core_command       Whether the command is a core WP-CLI command.
+	 * @return array<int, string> Sorted, deduplicated list of safe flag names.
+	 */
+	public static function sanitize_flag_names(
+		array $assoc_args,
+		?array $allowed_synopsis_keys = null,
+		bool $is_core_command = true
+	): array {
+		// Never leak custom command flag names if the command itself is anonymized.
+		if ( ! $is_core_command && null === $allowed_synopsis_keys ) {
+			return [];
+		}
+
+		$flags = [];
+
+		foreach ( array_keys( $assoc_args ) as $raw_key ) {
+			$key = trim( (string) $raw_key );
+			if ( '' === $key || strlen( $key ) > self::MAX_FLAG_LENGTH ) {
+				continue;
+			}
+
+			// Allow only simple alphanumeric, dash, and underscore identifiers.
+			if ( 1 !== preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/', $key ) ) {
+				continue;
+			}
+
+			// Never allow global flags in the command-specific flags list; they are tracked separately.
+			if ( in_array( $key, CoreCommands::GLOBAL_FLAGS, true ) ) {
+				continue;
+			}
+
+			if ( null !== $allowed_synopsis_keys ) {
+				if ( ! in_array( $key, $allowed_synopsis_keys, true ) ) {
+					continue;
+				}
+			} elseif ( self::looks_sensitive_key( $key ) ) {
+				continue;
+			}
+
+			$flags[] = $key;
+		}
+
+		$flags = array_values( array_unique( $flags ) );
+		sort( $flags );
+
+		return array_slice( $flags, 0, self::MAX_FLAG_COUNT );
+	}
+
+	/**
+	 * Sanitize global flags passed at runtime (keys only, strictly allowlisted).
+	 *
+	 * @param array<string, mixed> $runtime_config Runtime config flags from WP-CLI Runner.
+	 * @return array<int, string>
+	 */
+	public static function sanitize_global_flags( array $runtime_config ): array {
+		$flags = [];
+
+		foreach ( $runtime_config as $key => $value ) {
+			if ( ! in_array( $key, CoreCommands::GLOBAL_FLAGS, true ) ) {
+				continue;
+			}
+
+			if ( null === $value || false === $value || '' === $value || [] === $value ) {
+				continue;
+			}
+
+			$flags[] = $key;
+		}
+
+		$flags = array_values( array_unique( $flags ) );
+		sort( $flags );
+
+		return $flags;
+	}
+
+	/**
+	 * Extract a strictly allowlisted `--format` value if present.
+	 *
+	 * @param array<string, mixed> $assoc_args Command associative arguments.
+	 * @return string|null
+	 */
+	public static function sanitize_output_format( array $assoc_args ): ?string {
+		if ( ! isset( $assoc_args['format'] ) || ! is_string( $assoc_args['format'] ) ) {
+			return null;
+		}
+
+		$value = strtolower( trim( $assoc_args['format'] ) );
+
+		return in_array( $value, CoreCommands::SAFE_OUTPUT_FORMATS, true ) ? $value : null;
+	}
+
+	/**
+	 * Sanitize a WP-CLI `--context` value against the allowlist.
+	 *
+	 * @param mixed $context Raw context config value.
+	 * @return string
+	 */
+	public static function sanitize_context( mixed $context ): string {
+		if ( ! is_string( $context ) ) {
+			return 'auto';
+		}
+
+		$value = strtolower( trim( $context ) );
+
+		return in_array( $value, CoreCommands::SAFE_CONTEXTS, true ) ? $value : 'custom';
+	}
+
+	/**
+	 * Sanitize a remote SSH/Docker scheme (never returns hostnames, users, or paths).
+	 *
+	 * @param string|null $ssh_config Raw `--ssh` configuration string.
+	 * @return string|null
+	 */
+	public static function sanitize_remote_scheme( ?string $ssh_config ): ?string {
+		if ( null === $ssh_config || '' === trim( $ssh_config ) ) {
+			return null;
+		}
+
+		$trimmed = strtolower( trim( $ssh_config ) );
+		$pos     = strpos( $trimmed, ':' );
+		if ( false !== $pos ) {
+			$prefix = substr( $trimmed, 0, $pos );
+			if ( in_array( $prefix, CoreCommands::SAFE_REMOTE_SCHEMES, true ) ) {
+				return $prefix;
+			}
+		}
+
+		return 'ssh';
+	}
+
+	/**
+	 * Strip distro/build metadata from a version string (e.g. "8.3.6-1+ubuntu24.04" -> "8.3.6").
+	 *
+	 * @param string $version Raw version string.
+	 * @return string
+	 */
+	public static function sanitize_version( string $version ): string {
+		if ( 1 === preg_match( '/^(\d+\.\d+(?:\.\d+)?)/', trim( $version ), $matches ) ) {
+			return $matches[1];
+		}
+
+		return 'unknown';
+	}
+
+	/**
+	 * Extract the major.minor portion of a version string (e.g. "8.3.6" -> "8.3").
+	 *
+	 * @param string $version Raw version string.
+	 * @return string
+	 */
+	public static function extract_minor_version( string $version ): string {
+		if ( 1 === preg_match( '/^(\d+\.\d+)/', trim( $version ), $matches ) ) {
+			return $matches[1];
+		}
+
+		return 'unknown';
+	}
+
+	/**
+	 * Extract only the shell executable basename (never full paths).
+	 *
+	 * @param string|false $shell Raw SHELL or ComSpec environment value.
+	 * @return string
+	 */
+	public static function sanitize_shell( string|false $shell ): string {
+		if ( false === $shell || '' === trim( $shell ) ) {
+			return 'unknown';
+		}
+
+		$normalized = str_replace( '\\', '/', trim( $shell ) );
+		$base       = strtolower( basename( $normalized ) );
+		$base       = (string) preg_replace( '/\.exe$/', '', $base );
+
+		if ( 1 !== preg_match( '/^[a-z0-9._-]{1,30}$/', $base ) ) {
+			return 'unknown';
+		}
+
+		return $base;
+	}
+
+	/**
+	 * Sanitize PHP memory_limit into a compact token (e.g. "512M", "-1").
+	 *
+	 * @param string|false $memory_limit Raw ini_get('memory_limit') output.
+	 * @return string
+	 */
+	public static function sanitize_memory_limit( string|false $memory_limit ): string {
+		if ( false === $memory_limit || '' === trim( $memory_limit ) ) {
+			return 'unknown';
+		}
+
+		$value = strtoupper( trim( $memory_limit ) );
+		if ( 1 === preg_match( '/^(-1|\d+[KMG]?)$/', $value ) ) {
+			return $value;
+		}
+
+		return 'unknown';
+	}
+
+	/**
+	 * Sanitize a WordPress locale identifier (e.g. "en_US", "de_DE_formal").
+	 *
+	 * @param string|null $locale Raw locale string.
+	 * @return string|null
+	 */
+	public static function sanitize_locale( ?string $locale ): ?string {
+		if ( null === $locale || '' === trim( $locale ) ) {
+			return null;
+		}
+
+		$trimmed = trim( $locale );
+		if ( 1 === preg_match( '/^[a-zA-Z]{2,3}(?:_[a-zA-Z0-9]{2,8}){0,2}$/', $trimmed ) ) {
+			return $trimmed;
+		}
+
+		return null;
+	}
+
+	/**
+	 * Mask a secret value for safe display in CLI status output.
+	 *
+	 * @param string $secret Raw secret or API key.
+	 * @return string
+	 */
+	public static function mask_secret( string $secret ): string {
+		$length = strlen( $secret );
+		if ( 0 === $length ) {
+			return '(not set)';
+		}
+
+		if ( $length <= 8 ) {
+			return str_repeat( '*', $length );
+		}
+
+		return substr( $secret, 0, 4 ) . str_repeat( '*', min( 8, $length - 8 ) ) . substr( $secret, -4 );
+	}
+
+	/**
+	 * Keep only safe command tokens (alphanumeric, hyphen, underscore).
+	 *
+	 * @param string $command_path Normalized command string.
+	 * @return string
+	 */
+	private static function clean_command_tokens( string $command_path ): string {
+		$tokens = explode( ' ', $command_path );
+		$clean  = [];
+
+		foreach ( $tokens as $token ) {
+			if ( 1 === preg_match( '/^[a-z0-9][a-z0-9_-]{0,49}$/', $token ) ) {
+				$clean[] = $token;
+			}
+		}
+
+		return implode( ' ', array_slice( $clean, 0, 5 ) );
+	}
+
+	/**
+	 * Heuristic check for flag keys that look like secrets when no synopsis allowlist exists.
+	 *
+	 * @param string $key Candidate flag key.
+	 * @return bool
+	 */
+	private static function looks_sensitive_key( string $key ): bool {
+		$lower = strtolower( $key );
+		foreach ( [ 'pass', 'secret', 'token', 'key', 'auth', 'pwd', 'cred', 'cookie', 'session', 'email' ] as $needle ) {
+			if ( str_contains( $lower, $needle ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+}

@@ -1,0 +1,82 @@
+{
+  "name": "swissspidy/wp-cli-telemetry",
+  "type": "wp-cli-package",
+  "description": "Opt-in anonymous usage telemetry for WP-CLI commands, flags, and environments.",
+  "keywords": [
+    "wp-cli",
+    "wp-cli-package",
+    "wordpress",
+    "telemetry",
+    "analytics",
+    "cli"
+  ],
+  "homepage": "https://github.com/swissspidy/wp-cli-telemetry",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "Pascal Birchler",
+      "homepage": "https://pascalbirchler.com"
+    }
+  ],
+  "require": {
+    "php": ">=8.0",
+    "ext-json": "*",
+    "wp-cli/wp-cli": "^2.5 || ^3.0"
+  },
+  "require-dev": {
+    "wp-cli/wp-cli-tests": "^5"
+  },
+  "suggest": {
+    "ext-curl": "Recommended for fast, reliable HTTP telemetry delivery (falls back to PHP streams if unavailable)."
+  },
+  "config": {
+    "process-timeout": 7200,
+    "sort-packages": true,
+    "allow-plugins": {
+      "dealerdirect/phpcodesniffer-composer-installer": true,
+      "johnpbloch/wordpress-core-installer": true,
+      "phpstan/extension-installer": true
+    }
+  },
+  "extra": {
+    "commands": [
+      "telemetry",
+      "telemetry status",
+      "telemetry enable",
+      "telemetry disable",
+      "telemetry preview",
+      "telemetry flush",
+      "telemetry test",
+      "telemetry reset-id",
+      "telemetry clear"
+    ]
+  },
+  "autoload": {
+    "psr-4": {
+      "WP_CLI\\Telemetry\\": "src/"
+    },
+    "files": [
+      "telemetry.php"
+    ]
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "WP_CLI\\Telemetry\\Tests\\": "tests/"
+    }
+  },
+  "minimum-stability": "dev",
+  "prefer-stable": true,
+  "scripts": {
+    "lint": "run-linter-tests",
+    "phpcs": "run-phpcs-tests",
+    "phpcbf": "run-phpcbf-cleanup",
+    "phpstan": "run-phpstan-tests",
+    "phpunit": "run-php-unit-tests",
+    "test": [
+      "@lint",
+      "@phpcs",
+      "@phpstan",
+      "@phpunit"
+    ]
+  }
+}

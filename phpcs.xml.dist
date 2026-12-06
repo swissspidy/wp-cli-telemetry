@@ -1,0 +1,64 @@
+<?xml version="1.0"?>
+<ruleset name="WP-CLI-Telemetry">
+	<description>Coding standard ruleset for swissspidy/wp-cli-telemetry</description>
+
+	<!-- What to scan. -->
+	<file>.</file>
+
+	<!-- Exclude third-party and generated directories. -->
+	<exclude-pattern>/vendor/*</exclude-pattern>
+
+	<!-- Show progress and sniff codes. -->
+	<arg value="ps"/>
+
+	<!-- Strip the filepaths down to the relevant bit. -->
+	<arg name="basepath" value="./"/>
+
+	<!-- Check up to 8 files simultaneously. -->
+	<arg name="parallel" value="8"/>
+
+	<!-- Use WP-CLI Coding Standards. -->
+	<rule ref="WP_CLI_CS"/>
+
+	<!-- Target PHP 8.0 and above. -->
+	<config name="testVersion" value="8.0-"/>
+
+	<!-- Verify everything in the global namespace is prefixed or namespaced. -->
+	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
+		<properties>
+			<property name="prefixes" type="array">
+				<element value="WP_CLI\Telemetry"/>
+				<element value="wp_cli_telemetry"/>
+			</property>
+		</properties>
+	</rule>
+
+	<!-- Allow PSR-4 class filenames in src/ and tests/. -->
+	<rule ref="WordPress.Files.FileName.NotHyphenatedLowercase">
+		<exclude-pattern>/src/*</exclude-pattern>
+		<exclude-pattern>/tests/*</exclude-pattern>
+	</rule>
+	<rule ref="WordPress.Files.FileName.InvalidClassFileName">
+		<exclude-pattern>/src/*</exclude-pattern>
+		<exclude-pattern>/tests/*</exclude-pattern>
+	</rule>
+
+	<!-- Low-level telemetry I/O and TTY probes must never emit PHP warnings to CLI output. -->
+	<rule ref="WordPress.PHP.NoSilencedErrors.Discouraged">
+		<exclude-pattern>/src/Storage.php</exclude-pattern>
+		<exclude-pattern>/src/Dispatcher.php</exclude-pattern>
+		<exclude-pattern>/src/EventCollector.php</exclude-pattern>
+		<exclude-pattern>/src/Transport/FileTransport.php</exclude-pattern>
+	</rule>
+
+	<!-- Allow snake_case or camelCase test method names and relaxed checks in tests. -->
+	<rule ref="Squiz.Commenting.FunctionComment.Missing">
+		<exclude-pattern>/tests/*</exclude-pattern>
+	</rule>
+	<rule ref="Squiz.Commenting.ClassComment.Missing">
+		<exclude-pattern>/tests/*</exclude-pattern>
+	</rule>
+	<rule ref="Squiz.Commenting.VariableComment.Missing">
+		<exclude-pattern>/tests/*</exclude-pattern>
+	</rule>
+</ruleset>

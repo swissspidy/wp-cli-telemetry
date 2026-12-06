@@ -1,0 +1,168 @@
+<?php
+
+declare( strict_types=1 );
+
+namespace WP_CLI\Telemetry\Tests\Unit;
+
+use PHPUnit\Framework\TestCase;
+use WP_CLI\Telemetry\Config;
+
+final class ConfigTest extends TestCase {
+
+	public function test_defaults_are_enabled_with_async_mode(): void {
+		$config = Config::from_sources( [], [], [], '/tmp/wp-telemetry-test' );
+
+		$this->assertTrue( $config->enabled );
+		$this->assertNull( $config->disabled_reason );
+		$this->assertSame( Config::TRANSPORT_HTTP, $config->transport );
+		$this->assertSame( Config::MODE_ASYNC, $config->mode );
+		$this->assertFalse( $config->include_custom_commands );
+		$this->assertFalse( $config->debug );
+		$this->assertSame( '/tmp/wp-telemetry-test', $config->storage_dir );
+		$this->assertFalse( $config->is_transport_configured() );
+	}
+
+	public function test_do_not_track_disables_telemetry(): void {
+		$config = Config::from_sources(
+			[ 'enabled' => true ],
+			[ 'enabled' => true ],
+			[ 'DO_NOT_TRACK' => '1' ],
+			'/tmp/wp-telemetry-test'
+		);
+
+		$this->assertFalse( $config->enabled );
+		$this->assertStringContainsString( 'DO_NOT_TRACK', (string) $config->disabled_reason );
+	}
+
+	public function test_wp_cli_telemetry_disabled_env_disables_telemetry(): void {
+		$config = Config::from_sources(
+			[ 'enabled' => true ],
+			[ 'enabled' => true ],
+			[ 'WP_CLI_TELEMETRY_DISABLED' => 'true' ],
+			'/tmp/wp-telemetry-test'
+		);
+
+		$this->assertFalse( $config->enabled );
+		$this->assertStringContainsString( 'WP_CLI_TELEMETRY_DISABLED', (string) $config->disabled_reason );
+	}
+
+	public function test_yaml_and_local_disable_flags_are_respected(): void {
+		$yaml_disabled = Config::from_sources(
+			[ 'enabled' => false ],
+			[ 'enabled' => true ],
+			[],
+			'/tmp/wp-telemetry-test'
+		);
+		$this->assertFalse( $yaml_disabled->enabled );
+		$this->assertStringContainsString( 'wp-cli.yml', (string) $yaml_disabled->disabled_reason );
+
+		$local_disabled = Config::from_sources(
+			[],
+			[ 'enabled' => false ],
+			[],
+			'/tmp/wp-telemetry-test'
+		);
+		$this->assertFalse( $local_disabled->enabled );
+		$this->assertStringContainsString( 'wp telemetry disable', (string) $local_disabled->disabled_reason );
+	}
+
+	public function test_env_overrides_yaml_configuration(): void {
+		$config = Config::from_sources(
+			[
+				'transport'      => 'ga4',
+				'endpoint'       => 'https://yaml.example/collect',
+				'api_key'        => 'yaml-key',
+				'measurement_id' => 'G-YAML1234',
+				'mode'           => 'async',
+				'timeout'        => 3.0,
+			],
+			[],
+			[
+				'WP_CLI_TELEMETRY_TRANSPORT'               => 'posthog',
+				'WP_CLI_TELEMETRY_ENDPOINT'                => 'https://eu.i.posthog.com',
+				'WP_CLI_TELEMETRY_API_KEY'                 => 'phc_env_key',
+				'WP_CLI_TELEMETRY_MODE'                    => 'sync',
+				'WP_CLI_TELEMETRY_INCLUDE_CUSTOM_COMMANDS' => '1',
+				'WP_CLI_TELEMETRY_DEBUG'                   => 'true',
+				'WP_CLI_TELEMETRY_TIMEOUT'                 => '99',
+				'WP_CLI_TELEMETRY_FLUSH_INTERVAL'          => '-5',
+			],
+			'/tmp/wp-telemetry-test'
+		);
+
+		$this->assertSame( Config::TRANSPORT_POSTHOG, $config->transport );
+		$this->assertSame( 'https://eu.i.posthog.com', $config->endpoint );
+		$this->assertSame( 'phc_env_key', $config->api_key );
+		$this->assertSame( Config::MODE_SYNC, $config->mode );
+		$this->assertTrue( $config->include_custom_commands );
+		$this->assertTrue( $config->debug );
+		$this->assertSame( 10.0, $config->timeout );
+		$this->assertSame( 0, $config->flush_interval );
+		$this->assertTrue( $config->is_transport_configured() );
+	}
+
+	public function test_transport_configuration_validation(): void {
+		$ga4_incomplete = Config::from_sources(
+			[
+				'transport'      => 'ga4',
+				'measurement_id' => 'G-TEST1234',
+			],
+			[],
+			[],
+			'/tmp/t'
+		);
+		$this->assertFalse( $ga4_incomplete->is_transport_configured() );
+
+		$ga4_complete = Config::from_sources(
+			[
+				'transport'      => 'ga4',
+				'measurement_id' => 'G-TEST1234',
+				'api_key'        => 'secret-123',
+			],
+			[],
+			[],
+			'/tmp/t'
+		);
+		$this->assertTrue( $ga4_complete->is_transport_configured() );
+
+		$plausible = Config::from_sources(
+			[
+				'transport' => 'plausible',
+				'domain'    => 'wp-cli.org',
+			],
+			[],
+			[],
+			'/tmp/t'
+		);
+		$this->assertTrue( $plausible->is_transport_configured() );
+
+		$file = Config::from_sources( [ 'transport' => 'file' ], [], [], '/tmp/t' );
+		$this->assertTrue( $file->is_transport_configured() );
+	}
+
+	public function test_worker_array_roundtrip(): void {
+		$original = Config::from_sources(
+			[
+				'transport'      => 'ga4',
+				'measurement_id' => 'G-ROUNDTRIP',
+				'api_key'        => 'secret-xyz',
+				'debug'          => true,
+				'timeout'        => 4.5,
+				'max_queue_size' => 120,
+			],
+			[],
+			[],
+			'/tmp/wp-telemetry-worker'
+		);
+
+		$restored = Config::from_worker_array( $original->to_worker_array() );
+
+		$this->assertSame( 'ga4', $restored->transport );
+		$this->assertSame( 'G-ROUNDTRIP', $restored->measurement_id );
+		$this->assertSame( 'secret-xyz', $restored->api_key );
+		$this->assertTrue( $restored->debug );
+		$this->assertSame( 4.5, $restored->timeout );
+		$this->assertSame( 120, $restored->max_queue_size );
+		$this->assertSame( '/tmp/wp-telemetry-worker', $restored->storage_dir );
+	}
+}
