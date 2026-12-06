@@ -22,19 +22,20 @@ final class EventCollector {
 	/**
 	 * Build a complete anonymized Event.
 	 *
-	 * @param string                    $client_id               Anonymous persistent client UUIDv4.
-	 * @param string                    $event_name              Event type identifier.
-	 * @param string                    $command_path            Canonical command path (e.g. "plugin install").
-	 * @param int                       $positional_arg_count    Number of positional arguments (values discarded).
-	 * @param array<string, mixed>      $assoc_args              Associative arguments (only sanitized keys kept).
-	 * @param array<int, string>|null   $allowed_synopsis_keys   Allowed flag names from synopsis, or null when generic.
-	 * @param int                       $duration_ms             Execution duration in milliseconds.
-	 * @param string                    $outcome                 Execution outcome ("success" or "error").
-	 * @param bool                      $include_custom_commands Whether to retain custom command names.
-	 * @param string|null               $remote_scheme           Remote SSH/Docker scheme if applicable.
-	 * @param array<string, mixed>|null $runner_snapshot         Optional WP-CLI runner metadata override.
-	 * @param array<string, mixed>|null $wp_snapshot             Optional WordPress runtime metadata override.
-	 * @param array<string, string>|null $env                    Optional environment variables override.
+	 * @param string                     $client_id               Anonymous persistent client UUIDv4.
+	 * @param string                     $event_name              Event type identifier.
+	 * @param string                     $command_path            Canonical command path (e.g. "plugin install").
+	 * @param int                        $positional_arg_count    Number of positional arguments (values discarded).
+	 * @param array<string, mixed>       $assoc_args              Associative arguments (only sanitized keys kept).
+	 * @param array<int, string>|null    $allowed_synopsis_keys   Allowed flag names from synopsis, or null when generic.
+	 * @param int                        $duration_ms             Execution duration in milliseconds.
+	 * @param string                     $outcome                 Execution outcome ("success" or "error").
+	 * @param bool                       $include_custom_commands Whether to retain custom command names.
+	 * @param string|null                $remote_scheme           Remote SSH/Docker scheme if applicable.
+	 * @param array<string, mixed>|null  $runner_snapshot         Optional WP-CLI runner metadata override.
+	 * @param array<string, mixed>|null  $wp_snapshot             Optional WordPress runtime metadata override.
+	 * @param array<string, string>|null $env                     Optional environment variables override.
+	 * @param array<string, mixed>       $command_meta            Optional extra command metadata (origin, package, peak_memory_mb, failure_category, is_deprecated, deprecated_flags, used_alias, autocorrect_used, has_stdin, is_prompted, help_topic).
 	 * @return Event
 	 */
 	public function collect(
@@ -50,35 +51,91 @@ final class EventCollector {
 		?string $remote_scheme = null,
 		?array $runner_snapshot = null,
 		?array $wp_snapshot = null,
-		?array $env = null
+		?array $env = null,
+		array $command_meta = []
 	): Event {
 		$runner_data = $runner_snapshot ?? $this->capture_runner_snapshot();
-		$sanitized   = PrivacySanitizer::sanitize_command( $command_path, $include_custom_commands );
-		$is_core     = 'core' === $sanitized['type'];
+		$raw_origin  = isset( $command_meta['origin'] ) && is_string( $command_meta['origin'] )
+			? $command_meta['origin']
+			: null;
+
+		$sanitized   = PrivacySanitizer::sanitize_command( $command_path, $raw_origin, $include_custom_commands );
+		$is_official = CoreCommands::is_official_origin( $sanitized['origin'] );
+
+		$raw_package = isset( $command_meta['package'] ) && is_string( $command_meta['package'] )
+			? $command_meta['package']
+			: null;
+		$package     = $is_official ? PrivacySanitizer::sanitize_official_package_name( $raw_package ) : null;
 
 		$runtime_config = isset( $runner_data['runtime_config'] ) && is_array( $runner_data['runtime_config'] )
 			? $runner_data['runtime_config']
 			: [];
 		/** @var array<string, mixed> $runtime_config */
 
+		$safe_outcome = in_array( $outcome, [ 'success', 'error' ], true ) ? $outcome : 'error';
+
+		$raw_failure      = isset( $command_meta['failure_category'] ) && is_string( $command_meta['failure_category'] )
+			? $command_meta['failure_category']
+			: ( 'success' === $safe_outcome ? 'none' : 'command_error' );
+		$failure_category = 'success' === $safe_outcome
+			? 'none'
+			: PrivacySanitizer::sanitize_failure_category( $raw_failure );
+
+		$peak_memory_mb = isset( $command_meta['peak_memory_mb'] ) && is_numeric( $command_meta['peak_memory_mb'] )
+			? max( 0.0, round( (float) $command_meta['peak_memory_mb'], 1 ) )
+			: round( memory_get_peak_usage( true ) / 1048576, 1 );
+
+		$deprecated_flags = [];
+		if ( isset( $command_meta['deprecated_flags'] ) && is_array( $command_meta['deprecated_flags'] ) ) {
+			foreach ( $command_meta['deprecated_flags'] as $flag ) {
+				if ( is_string( $flag ) && '' !== trim( $flag ) && 1 === preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,49}$/', $flag ) ) {
+					$deprecated_flags[] = $flag;
+				}
+			}
+			$deprecated_flags = array_values( array_unique( $deprecated_flags ) );
+			sort( $deprecated_flags );
+		}
+
+		$help_topic = null;
+		if ( isset( $command_meta['help_topic'] ) && is_string( $command_meta['help_topic'] ) && '' !== trim( $command_meta['help_topic'] ) ) {
+			$help_topic = trim( $command_meta['help_topic'] );
+		}
+
+		$is_prompted = isset( $command_meta['is_prompted'] )
+			? (bool) $command_meta['is_prompted']
+			: ! empty( $runtime_config['prompt'] );
+
 		$command_payload = [
 			'name'                 => $sanitized['name'],
 			'root'                 => $sanitized['root'],
-			'type'                 => $sanitized['type'],
+			'origin'               => $sanitized['origin'],
+			'package'              => $package,
 			'positional_arg_count' => max( 0, $positional_arg_count ),
 			'flags'                => PrivacySanitizer::sanitize_flag_names(
 				$assoc_args,
 				$allowed_synopsis_keys,
-				$is_core || $include_custom_commands
+				$is_official || $include_custom_commands
 			),
 			'global_flags'         => PrivacySanitizer::sanitize_global_flags( $runtime_config ),
 			'output_format'        => PrivacySanitizer::sanitize_output_format( $assoc_args ),
 			'duration_ms'          => max( 0, $duration_ms ),
-			'outcome'              => in_array( $outcome, [ 'success', 'error' ], true ) ? $outcome : 'error',
+			'peak_memory_mb'       => $peak_memory_mb,
+			'outcome'              => $safe_outcome,
+			'failure_category'     => $failure_category,
+			'is_deprecated'        => ! empty( $command_meta['is_deprecated'] ),
+			'deprecated_flags'     => $deprecated_flags,
+			'used_alias'           => ! empty( $command_meta['used_alias'] ),
+			'autocorrect_used'     => ! empty( $command_meta['autocorrect_used'] ),
+			'has_stdin'            => ! empty( $command_meta['has_stdin'] ),
+			'is_prompted'          => $is_prompted,
+			'help_topic'           => $help_topic,
 			'remote_scheme'        => $remote_scheme,
 		];
 
-		$environment_payload = $this->collect_environment( $env );
+		$packages_dir        = isset( $runner_data['packages_dir'] ) && is_string( $runner_data['packages_dir'] )
+			? $runner_data['packages_dir']
+			: null;
+		$environment_payload = $this->collect_environment( $env, $packages_dir );
 		$config_payload      = $this->collect_config( $runner_data );
 		$wordpress_payload   = $this->collect_wordpress( $wp_snapshot );
 
@@ -95,12 +152,13 @@ final class EventCollector {
 	}
 
 	/**
-	 * Collect anonymized PHP, OS, shell, CI, and container environment metadata.
+	 * Collect anonymized PHP, OS, shell, CI, container, and installed-packages metadata.
 	 *
-	 * @param array<string, string>|null $env Optional environment map override for testing.
+	 * @param array<string, string>|null $env          Optional environment map override for testing.
+	 * @param string|null                $packages_dir Optional WP-CLI packages directory path.
 	 * @return EnvironmentPayload
 	 */
-	public function collect_environment( ?array $env = null ): array {
+	public function collect_environment( ?array $env = null, ?string $packages_dir = null ): array {
 		$get_env = static function ( string $name ) use ( $env ): string|false {
 			if ( null !== $env ) {
 				return array_key_exists( $name, $env ) ? $env[ $name ] : false;
@@ -122,23 +180,26 @@ final class EventCollector {
 		$is_ci        = 'none' !== $ci_provider;
 		$dev_env      = $this->detect_dev_environment( $get_env );
 		$is_container = $this->detect_container( $get_env, $dev_env );
+		$pkg_stats    = $this->collect_installed_packages( $packages_dir );
 
 		return [
-			'wp_cli_version'      => $wp_cli_version,
-			'wp_cli_install_type' => $this->detect_install_type(),
-			'telemetry_version'   => Telemetry::VERSION,
-			'php_version'         => PrivacySanitizer::sanitize_version( PHP_VERSION ),
-			'php_minor_version'   => PrivacySanitizer::extract_minor_version( PHP_VERSION ),
-			'php_sapi'            => PHP_SAPI,
-			'php_memory_limit'    => PrivacySanitizer::sanitize_memory_limit( ini_get( 'memory_limit' ) ),
-			'os'                  => PHP_OS_FAMILY,
-			'os_arch'             => php_uname( 'm' ),
-			'shell'               => PrivacySanitizer::sanitize_shell( $shell_raw ),
-			'is_interactive'      => $this->detect_interactive(),
-			'is_ci'               => $is_ci,
-			'ci_provider'         => $ci_provider,
-			'is_container'        => $is_container,
-			'dev_environment'     => $dev_env,
+			'wp_cli_version'           => $wp_cli_version,
+			'wp_cli_install_type'      => $this->detect_install_type(),
+			'telemetry_version'        => Telemetry::VERSION,
+			'php_version'              => PrivacySanitizer::sanitize_version( PHP_VERSION ),
+			'php_minor_version'        => PrivacySanitizer::extract_minor_version( PHP_VERSION ),
+			'php_sapi'                 => PHP_SAPI,
+			'php_memory_limit'         => PrivacySanitizer::sanitize_memory_limit( ini_get( 'memory_limit' ) ),
+			'os'                       => PHP_OS_FAMILY,
+			'os_arch'                  => php_uname( 'm' ),
+			'shell'                    => PrivacySanitizer::sanitize_shell( $shell_raw ),
+			'is_interactive'           => $this->detect_interactive(),
+			'is_ci'                    => $is_ci,
+			'ci_provider'              => $ci_provider,
+			'is_container'             => $is_container,
+			'dev_environment'          => $dev_env,
+			'installed_packages_count' => $pkg_stats['installed_count'],
+			'official_packages'        => $pkg_stats['official_packages'],
 		];
 	}
 
@@ -213,13 +274,23 @@ final class EventCollector {
 				? PrivacySanitizer::sanitize_locale( $wp_snapshot['locale'] )
 				: null;
 
+			$active_plugins_bucket = isset( $wp_snapshot['active_plugins_count'] ) && is_numeric( $wp_snapshot['active_plugins_count'] )
+				? PrivacySanitizer::bucket_active_plugins( (int) $wp_snapshot['active_plugins_count'] )
+				: null;
+
+			$site_count_bucket = true === $is_multisite && isset( $wp_snapshot['site_count'] ) && is_numeric( $wp_snapshot['site_count'] )
+				? PrivacySanitizer::bucket_site_count( (int) $wp_snapshot['site_count'] )
+				: null;
+
 			return [
-				'loaded'               => true,
-				'version'              => $version,
-				'is_multisite'         => $is_multisite,
-				'is_subdomain_install' => $is_subdomain,
-				'db_type'              => $db_type,
-				'locale'               => $locale,
+				'loaded'                => true,
+				'version'               => $version,
+				'is_multisite'          => $is_multisite,
+				'is_subdomain_install'  => $is_subdomain,
+				'db_type'               => $db_type,
+				'locale'                => $locale,
+				'active_plugins_bucket' => $active_plugins_bucket,
+				'site_count_bucket'     => $site_count_bucket,
 			];
 		}
 
@@ -245,13 +316,18 @@ final class EventCollector {
 			? PrivacySanitizer::sanitize_locale( (string) get_locale() )
 			: null;
 
+		$active_plugins_bucket = $this->detect_active_plugins_bucket( true === $is_multisite );
+		$site_count_bucket     = true === $is_multisite ? $this->detect_site_count_bucket() : null;
+
 		return [
-			'loaded'               => true,
-			'version'              => $version,
-			'is_multisite'         => $is_multisite,
-			'is_subdomain_install' => $is_subdomain,
-			'db_type'              => $db_type,
-			'locale'               => $locale,
+			'loaded'                => true,
+			'version'               => $version,
+			'is_multisite'          => $is_multisite,
+			'is_subdomain_install'  => $is_subdomain,
+			'db_type'               => $db_type,
+			'locale'                => $locale,
+			'active_plugins_bucket' => $active_plugins_bucket,
+			'site_count_bucket'     => $site_count_bucket,
 		];
 	}
 
@@ -271,6 +347,14 @@ final class EventCollector {
 			return [];
 		}
 
+		$packages_dir = null;
+		if ( method_exists( $runner, 'get_packages_dir_path' ) ) {
+			$dir = $runner->get_packages_dir_path();
+			if ( is_string( $dir ) && '' !== $dir ) {
+				$packages_dir = $dir;
+			}
+		}
+
 		return [
 			'config'              => is_array( $runner->config ) ? $runner->config : [],
 			'runtime_config'      => is_array( $runner->runtime_config ) ? $runner->runtime_config : [],
@@ -280,6 +364,70 @@ final class EventCollector {
 			'global_config_path'  => $runner->global_config_path,
 			'project_config_path' => $runner->project_config_path,
 			'system_config_path'  => $runner->system_config_path,
+			'packages_dir'        => $packages_dir,
+		];
+	}
+
+	/**
+	 * Read installed package counts and official `wp-cli/*` package names from
+	 * WP-CLI's packages `composer.json` (never collects third-party package names).
+	 *
+	 * @param string|null $packages_dir Path to WP-CLI packages directory.
+	 * @return array{installed_count: int, official_packages: array<int, string>}
+	 */
+	public function collect_installed_packages( ?string $packages_dir ): array {
+		if ( null === $packages_dir || '' === trim( $packages_dir ) ) {
+			return [
+				'installed_count'   => 0,
+				'official_packages' => [],
+			];
+		}
+
+		$composer_path = rtrim( $packages_dir, '/\\' ) . '/composer.json';
+		if ( ! is_file( $composer_path ) || ! is_readable( $composer_path ) ) {
+			return [
+				'installed_count'   => 0,
+				'official_packages' => [],
+			];
+		}
+
+		$raw = @file_get_contents( $composer_path );
+		if ( false === $raw || '' === trim( $raw ) ) {
+			return [
+				'installed_count'   => 0,
+				'official_packages' => [],
+			];
+		}
+
+		$decoded = json_decode( $raw, true );
+		if ( ! is_array( $decoded ) || ! isset( $decoded['require'] ) || ! is_array( $decoded['require'] ) ) {
+			return [
+				'installed_count'   => 0,
+				'official_packages' => [],
+			];
+		}
+
+		$installed_count   = 0;
+		$official_packages = [];
+
+		foreach ( array_keys( $decoded['require'] ) as $pkg ) {
+			if ( ! is_string( $pkg ) || ! str_contains( $pkg, '/' ) ) {
+				continue;
+			}
+
+			++$installed_count;
+
+			$official = PrivacySanitizer::sanitize_official_package_name( $pkg );
+			if ( null !== $official ) {
+				$official_packages[] = $official;
+			}
+		}
+
+		sort( $official_packages );
+
+		return [
+			'installed_count'   => $installed_count,
+			'official_packages' => array_values( array_unique( $official_packages ) ),
 		];
 	}
 
@@ -290,13 +438,60 @@ final class EventCollector {
 	 */
 	private function empty_wordpress_payload(): array {
 		return [
-			'loaded'               => false,
-			'version'              => null,
-			'is_multisite'         => null,
-			'is_subdomain_install' => null,
-			'db_type'              => null,
-			'locale'               => null,
+			'loaded'                => false,
+			'version'               => null,
+			'is_multisite'          => null,
+			'is_subdomain_install'  => null,
+			'db_type'               => null,
+			'locale'                => null,
+			'active_plugins_bucket' => null,
+			'site_count_bucket'     => null,
 		];
+	}
+
+	/**
+	 * Detect coarse active plugins bucket when WordPress is loaded.
+	 *
+	 * @param bool $is_multisite Whether WordPress is running in multisite mode.
+	 * @return string|null
+	 */
+	private function detect_active_plugins_bucket( bool $is_multisite ): ?string {
+		if ( ! function_exists( 'get_option' ) ) {
+			return null;
+		}
+
+		try {
+			$active = get_option( 'active_plugins', [] );
+			$count  = is_array( $active ) ? count( $active ) : 0;
+
+			if ( $is_multisite && function_exists( 'get_site_option' ) ) {
+				$network_active = get_site_option( 'active_sitewide_plugins', [] );
+				if ( is_array( $network_active ) ) {
+					$count += count( $network_active );
+				}
+			}
+
+			return PrivacySanitizer::bucket_active_plugins( $count );
+		} catch ( \Throwable ) {
+			return null;
+		}
+	}
+
+	/**
+	 * Detect coarse multisite network site count bucket when WordPress is loaded.
+	 *
+	 * @return string|null
+	 */
+	private function detect_site_count_bucket(): ?string {
+		if ( ! function_exists( 'get_blog_count' ) ) {
+			return null;
+		}
+
+		try {
+			return PrivacySanitizer::bucket_site_count( (int) get_blog_count() );
+		} catch ( \Throwable ) {
+			return null;
+		}
 	}
 
 	/**

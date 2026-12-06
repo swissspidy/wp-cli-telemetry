@@ -1,0 +1,48 @@
+<?php
+/**
+ * Factory selecting SQLite (preferred) or JSONL (fallback) for local telemetry history.
+ *
+ * @package WP_CLI\Telemetry
+ */
+
+declare( strict_types=1 );
+
+namespace WP_CLI\Telemetry\History;
+
+use WP_CLI\Telemetry\Config;
+
+/**
+ * Resolves the appropriate HistoryStoreInterface implementation for the current PHP environment.
+ */
+final class HistoryStoreFactory {
+
+	/**
+	 * Create a HistoryStoreInterface for the given configuration.
+	 *
+	 * Prefers SQLite when `pdo_sqlite` is available, falling back automatically to JSONL.
+	 *
+	 * @param Config $config Active telemetry configuration.
+	 * @return HistoryStoreInterface
+	 */
+	public static function create( Config $config ): HistoryStoreInterface {
+		$use_sqlite = match ( $config->history_driver ) {
+			Config::HISTORY_DRIVER_JSONL  => false,
+			Config::HISTORY_DRIVER_SQLITE => SqliteHistoryStore::is_supported(),
+			default                       => SqliteHistoryStore::is_supported(),
+		};
+
+		if ( $use_sqlite ) {
+			return new SqliteHistoryStore(
+				$config->storage_dir,
+				$config->history_retention_days,
+				$config->history_max_events
+			);
+		}
+
+		return new JsonlHistoryStore(
+			$config->storage_dir,
+			$config->history_retention_days,
+			$config->history_max_events
+		);
+	}
+}

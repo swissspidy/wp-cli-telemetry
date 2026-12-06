@@ -18,13 +18,23 @@ use InvalidArgumentException;
  * @phpstan-type CommandPayload array{
  *     name: string,
  *     root: string,
- *     type: string,
+ *     origin: string,
+ *     package: string|null,
  *     positional_arg_count: int,
  *     flags: array<int, string>,
  *     global_flags: array<int, string>,
  *     output_format: string|null,
  *     duration_ms: int,
+ *     peak_memory_mb: float,
  *     outcome: string,
+ *     failure_category: string,
+ *     is_deprecated: bool,
+ *     deprecated_flags: array<int, string>,
+ *     used_alias: bool,
+ *     autocorrect_used: bool,
+ *     has_stdin: bool,
+ *     is_prompted: bool,
+ *     help_topic: string|null,
  *     remote_scheme: string|null,
  * }
  * @phpstan-type EnvironmentPayload array{
@@ -43,6 +53,8 @@ use InvalidArgumentException;
  *     ci_provider: string,
  *     is_container: bool,
  *     dev_environment: string,
+ *     installed_packages_count: int,
+ *     official_packages: array<int, string>,
  * }
  * @phpstan-type ConfigPayload array{
  *     has_global_config: bool,
@@ -69,6 +81,8 @@ use InvalidArgumentException;
  *     is_subdomain_install: bool|null,
  *     db_type: string|null,
  *     locale: string|null,
+ *     active_plugins_bucket: string|null,
+ *     site_count_bucket: string|null,
  * }
  * @phpstan-type EventArray array{
  *     schema_version: int,
@@ -163,7 +177,7 @@ final class Event {
 	}
 
 	/**
-	 * Reconstruct an Event from a decoded array (e.g. from the local queue).
+	 * Reconstruct an Event from a decoded array (e.g. from the local queue or history store).
 	 *
 	 * @param array<string, mixed> $data Decoded JSON event array.
 	 * @return self
@@ -209,71 +223,5 @@ final class Event {
 			$wordpress,
 			$schema_version
 		);
-	}
-
-	/**
-	 * Return a flat map of scalar/string-friendly properties for analytics backends
-	 * such as PostHog, GA4, and Plausible.
-	 *
-	 * @return array<string, scalar>
-	 */
-	public function to_flat_properties(): array {
-		$properties = [
-			'schema_version'       => $this->schema_version,
-			'command'              => $this->command['name'],
-			'command_root'         => $this->command['root'],
-			'command_type'         => $this->command['type'],
-			'positional_arg_count' => $this->command['positional_arg_count'],
-			'flags'                => implode( ',', $this->command['flags'] ),
-			'flag_count'           => count( $this->command['flags'] ),
-			'global_flags'         => implode( ',', $this->command['global_flags'] ),
-			'duration_ms'          => $this->command['duration_ms'],
-			'outcome'              => $this->command['outcome'],
-			'wp_cli_version'       => $this->environment['wp_cli_version'],
-			'wp_cli_install_type'  => $this->environment['wp_cli_install_type'],
-			'telemetry_version'    => $this->environment['telemetry_version'],
-			'php_version'          => $this->environment['php_version'],
-			'php_minor_version'    => $this->environment['php_minor_version'],
-			'php_memory_limit'     => $this->environment['php_memory_limit'],
-			'os'                   => $this->environment['os'],
-			'os_arch'              => $this->environment['os_arch'],
-			'shell'                => $this->environment['shell'],
-			'is_interactive'       => $this->environment['is_interactive'],
-			'is_ci'                => $this->environment['is_ci'],
-			'ci_provider'          => $this->environment['ci_provider'],
-			'is_container'         => $this->environment['is_container'],
-			'dev_environment'      => $this->environment['dev_environment'],
-			'has_global_config'    => $this->config['has_global_config'],
-			'has_project_config'   => $this->config['has_project_config'],
-			'has_aliases'          => $this->config['has_aliases'],
-			'is_alias_used'        => $this->config['is_alias_used'],
-			'wp_loaded'            => $this->wordpress['loaded'],
-		];
-
-		if ( null !== $this->command['output_format'] ) {
-			$properties['output_format'] = $this->command['output_format'];
-		}
-
-		if ( null !== $this->command['remote_scheme'] ) {
-			$properties['remote_scheme'] = $this->command['remote_scheme'];
-		}
-
-		if ( null !== $this->wordpress['version'] ) {
-			$properties['wp_version'] = $this->wordpress['version'];
-		}
-
-		if ( null !== $this->wordpress['is_multisite'] ) {
-			$properties['wp_multisite'] = $this->wordpress['is_multisite'];
-		}
-
-		if ( null !== $this->wordpress['db_type'] ) {
-			$properties['wp_db_type'] = $this->wordpress['db_type'];
-		}
-
-		if ( null !== $this->wordpress['locale'] ) {
-			$properties['wp_locale'] = $this->wordpress['locale'];
-		}
-
-		return $properties;
 	}
 }

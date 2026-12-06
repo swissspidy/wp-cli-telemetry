@@ -1,6 +1,6 @@
 <?php
 /**
- * Registry of core WP-CLI commands and safe parameter metadata.
+ * Registry of WP-CLI bundled commands, official packages, and safe parameter metadata.
  *
  * @package WP_CLI\Telemetry
  */
@@ -10,16 +10,24 @@ declare( strict_types=1 );
 namespace WP_CLI\Telemetry;
 
 /**
- * Authoritative metadata for bundled WP-CLI commands and safe global flags.
+ * Authoritative fallback metadata for WP-CLI commands and safe global flags.
+ *
+ * Subcommand origin detection prefers runtime source-file / `is_bundled()` inspection
+ * (via {@see CommandInspector}) and falls back to these lists for remote (`--ssh`) runs
+ * where the target command tree is not loaded locally.
  */
 final class CoreCommands {
 
+	public const ORIGIN_BUNDLED          = 'bundled';
+	public const ORIGIN_OFFICIAL_PACKAGE = 'official_package';
+	public const ORIGIN_CUSTOM           = 'custom';
+
 	/**
-	 * Top-level commands bundled with WP-CLI core, wp-cli-bundle, and official packages.
+	 * Top-level commands shipped with WP-CLI core and wp-cli-bundle.
 	 *
 	 * @var array<int, string>
 	 */
-	public const CORE_ROOT_COMMANDS = [
+	public const BUNDLED_ROOT_COMMANDS = [
 		'ability',
 		'ai',
 		'block',
@@ -31,15 +39,14 @@ final class CoreCommands {
 		'core',
 		'cron',
 		'db',
-		'dist-archive',
-		'doctor',
 		'embed',
 		'eval',
 		'eval-file',
 		'export',
-		'find',
+		'font',
 		'help',
 		'i18n',
+		'icon',
 		'import',
 		'language',
 		'maintenance-mode',
@@ -51,7 +58,6 @@ final class CoreCommands {
 		'plugin',
 		'post',
 		'post-type',
-		'profile',
 		'rewrite',
 		'role',
 		'scaffold',
@@ -68,6 +74,19 @@ final class CoreCommands {
 		'transient',
 		'user',
 		'widget',
+	];
+
+	/**
+	 * Top-level commands provided by official first-party `wp-cli/*` packages
+	 * that are installed separately (not in `wp-cli/wp-cli-bundle`).
+	 *
+	 * @var array<int, string>
+	 */
+	public const OFFICIAL_PACKAGE_ROOT_COMMANDS = [
+		'dist-archive',
+		'doctor',
+		'find',
+		'profile',
 	];
 
 	/**
@@ -147,15 +166,49 @@ final class CoreCommands {
 	];
 
 	/**
-	 * Determine whether a command path belongs to core/official WP-CLI commands.
+	 * Allowlisted failure categories (never raw error messages).
 	 *
-	 * @param string $command_path Resolved canonical command path (e.g. "plugin install").
-	 * @return bool
+	 * @var array<int, string>
 	 */
-	public static function is_core_command( string $command_path ): bool {
+	public const FAILURE_CATEGORIES = [
+		'none',
+		'unknown_command',
+		'invalid_args',
+		'wp_not_found',
+		'php_fatal',
+		'command_error',
+	];
+
+	/**
+	 * Determine fallback command origin from a command path when runtime command
+	 * inspection is unavailable (e.g. remote `--ssh` invocations).
+	 *
+	 * @param string $command_path Canonical command path.
+	 * @return string One of ORIGIN_BUNDLED, ORIGIN_OFFICIAL_PACKAGE, or ORIGIN_CUSTOM.
+	 */
+	public static function fallback_origin( string $command_path ): string {
 		$root = self::extract_root_command( $command_path );
 
-		return in_array( $root, self::CORE_ROOT_COMMANDS, true );
+		if ( in_array( $root, self::BUNDLED_ROOT_COMMANDS, true ) ) {
+			return self::ORIGIN_BUNDLED;
+		}
+
+		if ( in_array( $root, self::OFFICIAL_PACKAGE_ROOT_COMMANDS, true ) ) {
+			return self::ORIGIN_OFFICIAL_PACKAGE;
+		}
+
+		return self::ORIGIN_CUSTOM;
+	}
+
+	/**
+	 * Determine whether a command origin represents an official WP-CLI command
+	 * (either bundled or from an official `wp-cli/*` package).
+	 *
+	 * @param string $origin Command origin string.
+	 * @return bool
+	 */
+	public static function is_official_origin( string $origin ): bool {
+		return self::ORIGIN_BUNDLED === $origin || self::ORIGIN_OFFICIAL_PACKAGE === $origin;
 	}
 
 	/**

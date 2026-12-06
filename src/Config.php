@@ -25,20 +25,16 @@ final class Config {
 	public const MODE_ASYNC = 'async';
 	public const MODE_SYNC  = 'sync';
 
-	public const TRANSPORT_OTLP      = 'otlp';
-	public const TRANSPORT_HTTP      = 'http';
-	public const TRANSPORT_GA4       = 'ga4';
-	public const TRANSPORT_POSTHOG   = 'posthog';
-	public const TRANSPORT_PLAUSIBLE = 'plausible';
-	public const TRANSPORT_FILE      = 'file';
-	public const TRANSPORT_NULL      = 'null';
+	public const TRANSPORT_OTLP = 'otlp';
+	public const TRANSPORT_FILE = 'file';
+	public const TRANSPORT_NULL = 'null';
+
+	public const HISTORY_DRIVER_AUTO   = 'auto';
+	public const HISTORY_DRIVER_SQLITE = 'sqlite';
+	public const HISTORY_DRIVER_JSONL  = 'jsonl';
 
 	/**
 	 * Default transport used when none is configured.
-	 *
-	 * OpenTelemetry (OTLP/HTTP JSON) is vendor-neutral and compatible with
-	 * OpenTelemetry Collector, Grafana Cloud, Axiom, Honeycomb, SigNoz, ClickHouse,
-	 * or a reverse-proxy Worker.
 	 */
 	public const DEFAULT_TRANSPORT = self::TRANSPORT_OTLP;
 
@@ -58,36 +54,46 @@ final class Config {
 	public const DEFAULT_TIMEOUT = 2.0;
 
 	/**
-	 * Minimum seconds between automatic background flushes to avoid spawning
-	 * workers repeatedly during tight shell loops.
+	 * Minimum seconds between automatic background flushes.
 	 */
 	public const DEFAULT_FLUSH_INTERVAL = 10;
 
 	/**
-	 * Maximum events retained in the local queue.
+	 * Maximum events retained in the local send queue.
 	 */
 	public const DEFAULT_MAX_QUEUE_SIZE = 500;
+
+	/**
+	 * Default local history retention window in days.
+	 */
+	public const DEFAULT_HISTORY_RETENTION_DAYS = 90;
+
+	/**
+	 * Default maximum events retained in local history.
+	 */
+	public const DEFAULT_HISTORY_MAX_EVENTS = 10000;
 
 	/**
 	 * Constructor.
 	 *
 	 * @param bool                  $enabled                          Whether telemetry collection is enabled.
 	 * @param string|null           $disabled_reason                  Human-readable reason when disabled.
-	 * @param string                $transport                        Transport identifier (otlp, http, ga4, posthog, plausible, file, null).
-	 * @param string                $endpoint                         Endpoint URL, host, or file path depending on transport.
-	 * @param string                $api_key                          API key, bearer token, or GA4 API secret.
-	 * @param string                $measurement_id                   GA4 Measurement ID (G-XXXXXXXXXX).
-	 * @param string                $domain                           Plausible site domain.
+	 * @param string                $transport                        Transport identifier (otlp, file, null).
+	 * @param string                $endpoint                         OTLP endpoint URL or local file path.
+	 * @param string                $api_key                          Optional bearer token fallback for OTLP.
 	 * @param string                $mode                             Delivery mode ("async" or "sync").
-	 * @param bool                  $include_custom_commands          Whether to send third-party/custom command names.
-	 * @param bool                  $debug                            Whether debug/validation mode is enabled.
-	 * @param string                $storage_dir                      Directory used for config.json and queue.jsonl.
+	 * @param bool                  $include_custom_commands          Whether to record third-party/custom command names.
+	 * @param string                $storage_dir                      Directory used for config, queue, and local history.
 	 * @param float                 $timeout                          HTTP timeout in seconds.
 	 * @param int                   $flush_interval                   Minimum seconds between background flushes.
 	 * @param int                   $max_queue_size                   Maximum events retained in local queue.
 	 * @param string                $otlp_signal                      OTLP signal type ("traces" or "logs").
 	 * @param array<string, string> $otlp_headers                     Additional HTTP headers for OTLP requests.
 	 * @param bool                  $otlp_endpoint_is_signal_specific Whether endpoint came from a signal-specific OTel env var.
+	 * @param bool                  $local_history                    Whether to record anonymized events to local history for stats/audit log.
+	 * @param string                $history_driver                   Local history backend ("auto", "sqlite", or "jsonl").
+	 * @param int                   $history_retention_days           Number of days to retain local history events.
+	 * @param int                   $history_max_events               Maximum events retained in local history.
 	 */
 	public function __construct(
 		public bool $enabled,
@@ -95,18 +101,19 @@ final class Config {
 		public string $transport,
 		public string $endpoint,
 		public string $api_key,
-		public string $measurement_id,
-		public string $domain,
 		public string $mode,
 		public bool $include_custom_commands,
-		public bool $debug,
 		public string $storage_dir,
 		public float $timeout = self::DEFAULT_TIMEOUT,
 		public int $flush_interval = self::DEFAULT_FLUSH_INTERVAL,
 		public int $max_queue_size = self::DEFAULT_MAX_QUEUE_SIZE,
 		public string $otlp_signal = self::DEFAULT_OTLP_SIGNAL,
 		public array $otlp_headers = [],
-		public bool $otlp_endpoint_is_signal_specific = false
+		public bool $otlp_endpoint_is_signal_specific = false,
+		public bool $local_history = true,
+		public string $history_driver = self::HISTORY_DRIVER_AUTO,
+		public int $history_retention_days = self::DEFAULT_HISTORY_RETENTION_DAYS,
+		public int $history_max_events = self::DEFAULT_HISTORY_MAX_EVENTS
 	) {}
 
 	/**
@@ -147,16 +154,7 @@ final class Config {
 			)
 		);
 
-		$valid_transports = [
-			self::TRANSPORT_OTLP,
-			self::TRANSPORT_HTTP,
-			self::TRANSPORT_GA4,
-			self::TRANSPORT_POSTHOG,
-			self::TRANSPORT_PLAUSIBLE,
-			self::TRANSPORT_FILE,
-			self::TRANSPORT_NULL,
-		];
-		if ( ! in_array( $transport, $valid_transports, true ) ) {
+		if ( ! in_array( $transport, [ self::TRANSPORT_OTLP, self::TRANSPORT_FILE, self::TRANSPORT_NULL ], true ) ) {
 			$transport = self::DEFAULT_TRANSPORT;
 		}
 
@@ -205,18 +203,6 @@ final class Config {
 			''
 		);
 
-		$measurement_id = self::resolve_string(
-			$get_env( 'WP_CLI_TELEMETRY_MEASUREMENT_ID' ),
-			$yaml_config['measurement_id'] ?? null,
-			''
-		);
-
-		$domain = self::resolve_string(
-			$get_env( 'WP_CLI_TELEMETRY_DOMAIN' ),
-			$yaml_config['domain'] ?? null,
-			''
-		);
-
 		$mode = strtolower(
 			self::resolve_string(
 				$get_env( 'WP_CLI_TELEMETRY_MODE' ),
@@ -231,12 +217,6 @@ final class Config {
 		$include_custom = self::resolve_bool(
 			$get_env( 'WP_CLI_TELEMETRY_INCLUDE_CUSTOM_COMMANDS' ),
 			$yaml_config['include_custom_commands'] ?? null,
-			false
-		);
-
-		$debug = self::resolve_bool(
-			$get_env( 'WP_CLI_TELEMETRY_DEBUG' ),
-			$yaml_config['debug'] ?? null,
 			false
 		);
 
@@ -262,6 +242,33 @@ final class Config {
 		$max_queue_size = is_numeric( $max_queue_raw )
 			? max( 1, min( 5000, (int) $max_queue_raw ) )
 			: self::DEFAULT_MAX_QUEUE_SIZE;
+
+		$local_history = self::resolve_bool(
+			$get_env( 'WP_CLI_TELEMETRY_LOCAL_HISTORY' ),
+			$yaml_config['local_history'] ?? null,
+			true
+		);
+
+		$history_driver = strtolower(
+			self::resolve_string(
+				$get_env( 'WP_CLI_TELEMETRY_HISTORY_DRIVER' ),
+				$yaml_config['history_driver'] ?? null,
+				self::HISTORY_DRIVER_AUTO
+			)
+		);
+		if ( ! in_array( $history_driver, [ self::HISTORY_DRIVER_AUTO, self::HISTORY_DRIVER_SQLITE, self::HISTORY_DRIVER_JSONL ], true ) ) {
+			$history_driver = self::HISTORY_DRIVER_AUTO;
+		}
+
+		$retention_raw          = $get_env( 'WP_CLI_TELEMETRY_HISTORY_RETENTION_DAYS' ) ?? ( $yaml_config['history_retention_days'] ?? self::DEFAULT_HISTORY_RETENTION_DAYS );
+		$history_retention_days = is_numeric( $retention_raw )
+			? max( 1, min( 3650, (int) $retention_raw ) )
+			: self::DEFAULT_HISTORY_RETENTION_DAYS;
+
+		$max_history_raw    = $get_env( 'WP_CLI_TELEMETRY_HISTORY_MAX_EVENTS' ) ?? ( $yaml_config['history_max_events'] ?? self::DEFAULT_HISTORY_MAX_EVENTS );
+		$history_max_events = is_numeric( $max_history_raw )
+			? max( 10, min( 100000, (int) $max_history_raw ) )
+			: self::DEFAULT_HISTORY_MAX_EVENTS;
 
 		// Determine enabled state and reason.
 		$enabled         = true;
@@ -295,18 +302,19 @@ final class Config {
 			$transport,
 			$endpoint,
 			$api_key,
-			$measurement_id,
-			$domain,
 			$mode,
 			$include_custom,
-			$debug,
 			$storage_dir,
 			$timeout,
 			$flush_interval,
 			$max_queue_size,
 			$otlp_signal,
 			$otlp_headers,
-			$otlp_endpoint_is_signal_specific
+			$otlp_endpoint_is_signal_specific,
+			$local_history,
+			$history_driver,
+			$history_retention_days,
+			$history_max_events
 		);
 	}
 
@@ -317,15 +325,22 @@ final class Config {
 	 */
 	public function is_transport_configured(): bool {
 		return match ( $this->transport ) {
-			self::TRANSPORT_OTLP      => '' !== $this->endpoint,
-			self::TRANSPORT_HTTP      => '' !== $this->endpoint,
-			self::TRANSPORT_GA4       => '' !== $this->measurement_id && '' !== $this->api_key,
-			self::TRANSPORT_POSTHOG   => '' !== $this->api_key,
-			self::TRANSPORT_PLAUSIBLE => '' !== $this->domain,
-			self::TRANSPORT_FILE      => true,
-			self::TRANSPORT_NULL      => true,
-			default                   => false,
+			self::TRANSPORT_OTLP => '' !== $this->endpoint,
+			self::TRANSPORT_FILE => true,
+			self::TRANSPORT_NULL => true,
+			default              => false,
 		};
+	}
+
+	/**
+	 * Return whether upstream remote/file delivery is active (as opposed to local-only mode).
+	 *
+	 * @return bool
+	 */
+	public function will_deliver_events(): bool {
+		return $this->enabled
+			&& self::TRANSPORT_NULL !== $this->transport
+			&& $this->is_transport_configured();
 	}
 
 	/**
@@ -339,9 +354,6 @@ final class Config {
 			'transport'                        => $this->transport,
 			'endpoint'                         => $this->endpoint,
 			'api_key'                          => $this->api_key,
-			'measurement_id'                   => $this->measurement_id,
-			'domain'                           => $this->domain,
-			'debug'                            => $this->debug,
 			'storage_dir'                      => $this->storage_dir,
 			'timeout'                          => $this->timeout,
 			'max_queue_size'                   => $this->max_queue_size,
@@ -373,11 +385,8 @@ final class Config {
 			isset( $data['transport'] ) && is_string( $data['transport'] ) ? $data['transport'] : self::DEFAULT_TRANSPORT,
 			isset( $data['endpoint'] ) && is_string( $data['endpoint'] ) ? $data['endpoint'] : '',
 			isset( $data['api_key'] ) && is_string( $data['api_key'] ) ? $data['api_key'] : '',
-			isset( $data['measurement_id'] ) && is_string( $data['measurement_id'] ) ? $data['measurement_id'] : '',
-			isset( $data['domain'] ) && is_string( $data['domain'] ) ? $data['domain'] : '',
 			self::MODE_SYNC,
 			false,
-			isset( $data['debug'] ) && (bool) $data['debug'],
 			isset( $data['storage_dir'] ) && is_string( $data['storage_dir'] ) ? $data['storage_dir'] : self::detect_default_storage_dir(),
 			isset( $data['timeout'] ) && is_numeric( $data['timeout'] ) ? (float) $data['timeout'] : self::DEFAULT_TIMEOUT,
 			0,
@@ -413,9 +422,6 @@ final class Config {
 
 	/**
 	 * Resolve OTLP HTTP headers from YAML and OTel/WP-CLI environment variables.
-	 *
-	 * Precedence: WP_CLI_TELEMETRY_OTLP_HEADERS > OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS
-	 * > OTEL_EXPORTER_OTLP_HEADERS > wp-cli.yml `telemetry.otlp_headers`.
 	 *
 	 * @param callable(string): ?string $get_env     Environment variable getter.
 	 * @param array<string, mixed>      $yaml_config YAML telemetry section.

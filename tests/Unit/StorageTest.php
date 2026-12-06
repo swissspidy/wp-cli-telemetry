@@ -119,9 +119,10 @@ final class StorageTest extends TestCase {
 		$storage = new Storage( $this->temp_dir );
 		$config  = Config::from_sources(
 			[
-				'transport' => 'posthog',
-				'api_key'   => 'phc_worker_secret',
-				'endpoint'  => 'https://eu.i.posthog.com',
+				'transport'   => 'otlp',
+				'api_key'     => 'otlp_worker_secret',
+				'endpoint'    => 'https://otlp.example.com',
+				'otlp_signal' => 'logs',
 			],
 			[],
 			[],
@@ -132,9 +133,10 @@ final class StorageTest extends TestCase {
 
 		$restored = $storage->read_worker_config();
 		$this->assertNotNull( $restored );
-		$this->assertSame( 'posthog', $restored->transport );
-		$this->assertSame( 'phc_worker_secret', $restored->api_key );
-		$this->assertSame( 'https://eu.i.posthog.com', $restored->endpoint );
+		$this->assertSame( 'otlp', $restored->transport );
+		$this->assertSame( 'otlp_worker_secret', $restored->api_key );
+		$this->assertSame( 'https://otlp.example.com', $restored->endpoint );
+		$this->assertSame( 'logs', $restored->otlp_signal );
 	}
 
 	private function remove_directory( string $dir ): void {

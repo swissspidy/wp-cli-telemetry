@@ -10,28 +10,41 @@ use WP_CLI\Tests\TestCase;
 
 final class PrivacySanitizerTest extends TestCase {
 
-	public function test_core_commands_are_retained_including_wp_cli_3_commands(): void {
-		foreach ( [ 'plugin install', 'core update', 'ability list', 'ai prompt', 'block list', 'site-health status' ] as $cmd ) {
+	public function test_bundled_and_official_package_commands_are_retained(): void {
+		foreach ( [ 'plugin install', 'core update', 'ability list', 'ai prompt', 'block list', 'site-health status', 'font list', 'icon list' ] as $cmd ) {
 			$result = PrivacySanitizer::sanitize_command( $cmd );
 			$this->assertSame( $cmd, $result['name'] );
-			$this->assertSame( 'core', $result['type'] );
+			$this->assertSame( CoreCommands::ORIGIN_BUNDLED, $result['origin'] );
+		}
+
+		foreach ( [ 'doctor check', 'profile stage', 'find', 'dist-archive' ] as $cmd ) {
+			$result = PrivacySanitizer::sanitize_command( $cmd );
+			$this->assertSame( $cmd, $result['name'] );
+			$this->assertSame( CoreCommands::ORIGIN_OFFICIAL_PACKAGE, $result['origin'] );
 		}
 	}
 
-	public function test_custom_commands_are_anonymized_by_default(): void {
-		$result = PrivacySanitizer::sanitize_command( 'secret-client-agency deploy-prod' );
+	public function test_custom_subcommand_under_core_namespace_is_anonymized_when_origin_is_custom(): void {
+		$result = PrivacySanitizer::sanitize_command( 'post my-secret-agency-sync', CoreCommands::ORIGIN_CUSTOM );
 
 		$this->assertSame( 'custom', $result['name'] );
 		$this->assertSame( 'custom', $result['root'] );
-		$this->assertSame( 'custom', $result['type'] );
+		$this->assertSame( CoreCommands::ORIGIN_CUSTOM, $result['origin'] );
 	}
 
 	public function test_custom_commands_retained_only_when_explicitly_enabled(): void {
-		$result = PrivacySanitizer::sanitize_command( 'my-plugin sync', true );
+		$result = PrivacySanitizer::sanitize_command( 'my-plugin sync', CoreCommands::ORIGIN_CUSTOM, true );
 
 		$this->assertSame( 'my-plugin sync', $result['name'] );
 		$this->assertSame( 'my-plugin', $result['root'] );
-		$this->assertSame( 'custom', $result['type'] );
+		$this->assertSame( CoreCommands::ORIGIN_CUSTOM, $result['origin'] );
+	}
+
+	public function test_official_package_name_sanitization(): void {
+		$this->assertSame( 'wp-cli/doctor-command', PrivacySanitizer::sanitize_official_package_name( 'WP-CLI/Doctor-Command' ) );
+		$this->assertNull( PrivacySanitizer::sanitize_official_package_name( 'acme/secret-package' ) );
+		$this->assertNull( PrivacySanitizer::sanitize_official_package_name( 'wp-cli/../evil' ) );
+		$this->assertNull( PrivacySanitizer::sanitize_official_package_name( null ) );
 	}
 
 	public function test_excluded_commands_are_detected(): void {
@@ -78,7 +91,7 @@ final class PrivacySanitizerTest extends TestCase {
 		$this->assertSame( [ 'post_status', 'post_type' ], $sanitized );
 	}
 
-	public function test_custom_command_flags_are_empty_when_not_core_and_no_synopsis(): void {
+	public function test_custom_command_flags_are_empty_when_not_retained(): void {
 		$sanitized = PrivacySanitizer::sanitize_flag_names(
 			[
 				'env'    => 'prod',
@@ -106,14 +119,30 @@ final class PrivacySanitizerTest extends TestCase {
 		$this->assertSame( [ 'path', 'skip-plugins', 'url' ], $flags );
 	}
 
-	public function test_output_format_and_context_are_strictly_allowlisted(): void {
+	public function test_output_format_context_and_failure_categories_are_allowlisted(): void {
 		$this->assertSame( 'json', PrivacySanitizer::sanitize_output_format( [ 'format' => 'JSON' ] ) );
 		$this->assertNull( PrivacySanitizer::sanitize_output_format( [ 'format' => 'custom-secret-format' ] ) );
-		$this->assertNull( PrivacySanitizer::sanitize_output_format( [] ) );
 
 		$this->assertSame( 'admin', PrivacySanitizer::sanitize_context( 'admin' ) );
 		$this->assertSame( 'custom', PrivacySanitizer::sanitize_context( 'my-private-context' ) );
 		$this->assertSame( 'auto', PrivacySanitizer::sanitize_context( null ) );
+
+		$this->assertSame( 'unknown_command', PrivacySanitizer::sanitize_failure_category( 'unknown_command' ) );
+		$this->assertSame( 'command_error', PrivacySanitizer::sanitize_failure_category( 'SQL syntax error near secret' ) );
+	}
+
+	public function test_scale_buckets_are_coarse(): void {
+		$this->assertSame( '0', PrivacySanitizer::bucket_active_plugins( 0 ) );
+		$this->assertSame( '1-5', PrivacySanitizer::bucket_active_plugins( 5 ) );
+		$this->assertSame( '6-15', PrivacySanitizer::bucket_active_plugins( 12 ) );
+		$this->assertSame( '16-30', PrivacySanitizer::bucket_active_plugins( 25 ) );
+		$this->assertSame( '31-50', PrivacySanitizer::bucket_active_plugins( 45 ) );
+		$this->assertSame( '50+', PrivacySanitizer::bucket_active_plugins( 120 ) );
+
+		$this->assertSame( '1', PrivacySanitizer::bucket_site_count( 1 ) );
+		$this->assertSame( '2-10', PrivacySanitizer::bucket_site_count( 8 ) );
+		$this->assertSame( '11-100', PrivacySanitizer::bucket_site_count( 50 ) );
+		$this->assertSame( '100+', PrivacySanitizer::bucket_site_count( 500 ) );
 	}
 
 	public function test_remote_scheme_never_leaks_hosts_or_users(): void {

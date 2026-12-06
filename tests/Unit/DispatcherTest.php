@@ -11,7 +11,7 @@ use WP_CLI\Telemetry\EventCollector;
 use WP_CLI\Telemetry\Http\HttpResponse;
 use WP_CLI\Telemetry\Storage;
 use WP_CLI\Telemetry\Tests\FakeHttpClient;
-use WP_CLI\Telemetry\Transport\HttpTransport;
+use WP_CLI\Telemetry\Transport\OtlpTransport;
 use WP_CLI\Tests\TestCase;
 
 final class DispatcherTest extends TestCase {
@@ -31,13 +31,13 @@ final class DispatcherTest extends TestCase {
 	public function test_disabled_config_does_not_enqueue_or_send(): void {
 		$storage    = new Storage( $this->temp_dir );
 		$http       = new FakeHttpClient();
-		$transport  = new HttpTransport( $http, 'https://collector.example/v1/events' );
+		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
 		$dispatcher = new Dispatcher( $storage, $transport );
 
 		$config = Config::from_sources(
 			[
-				'transport' => 'http',
-				'endpoint'  => 'https://collector.example/v1/events',
+				'transport' => 'otlp',
+				'endpoint'  => 'https://otlp.example.com',
 				'mode'      => 'sync',
 			],
 			[],
@@ -53,14 +53,14 @@ final class DispatcherTest extends TestCase {
 
 	public function test_sync_dispatch_sends_and_clears_queue(): void {
 		$storage    = new Storage( $this->temp_dir );
-		$http       = new FakeHttpClient( [ new HttpResponse( 202 ) ] );
-		$transport  = new HttpTransport( $http, 'https://collector.example/v1/events' );
+		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
+		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
 		$dispatcher = new Dispatcher( $storage, $transport );
 
 		$config = Config::from_sources(
 			[
-				'transport' => 'http',
-				'endpoint'  => 'https://collector.example/v1/events',
+				'transport' => 'otlp',
+				'endpoint'  => 'https://otlp.example.com',
 				'mode'      => 'sync',
 			],
 			[],
@@ -78,13 +78,13 @@ final class DispatcherTest extends TestCase {
 	public function test_failed_flush_requeues_unsent_events(): void {
 		$storage    = new Storage( $this->temp_dir );
 		$http       = new FakeHttpClient( [ new HttpResponse( 503, '', 'Service unavailable' ) ] );
-		$transport  = new HttpTransport( $http, 'https://collector.example/v1/events' );
+		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
 		$dispatcher = new Dispatcher( $storage, $transport );
 
 		$config = Config::from_sources(
 			[
-				'transport' => 'http',
-				'endpoint'  => 'https://collector.example/v1/events',
+				'transport' => 'otlp',
+				'endpoint'  => 'https://otlp.example.com',
 				'mode'      => 'sync',
 			],
 			[],
@@ -105,8 +105,8 @@ final class DispatcherTest extends TestCase {
 
 		$config = Config::from_sources(
 			[
-				'transport'      => 'http',
-				'endpoint'       => 'https://collector.example/v1/events',
+				'transport'      => 'otlp',
+				'endpoint'       => 'https://otlp.example.com',
 				'flush_interval' => 60,
 			],
 			[],
