@@ -42,7 +42,7 @@ Feature: Manage and record anonymous WP-CLI telemetry
         "command": {
           "name": "core update",
           "root": "core",
-          "type": "core"
+          "origin": "bundled"
         }
       }
       """
@@ -81,6 +81,10 @@ Feature: Manage and record anonymous WP-CLI telemetry
       """
       "name":"cli version"
       """
+    And the events.jsonl file should contain:
+      """
+      "origin":"bundled"
+      """
 
     When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/telemetry-state wp telemetry disable`
     Then STDOUT should contain:
@@ -104,6 +108,95 @@ Feature: Manage and record anonymous WP-CLI telemetry
 
     When I run `DO_NOT_TRACK=1 WP_CLI_TELEMETRY_DIR={RUN_DIR}/telemetry-state WP_CLI_TELEMETRY_TRANSPORT=file WP_CLI_TELEMETRY_ENDPOINT={RUN_DIR}/dnt.jsonl WP_CLI_TELEMETRY_MODE=sync wp cli version`
     Then the dnt.jsonl file should not exist
+
+  Scenario: Record local usage stats and audit log without an OTLP endpoint
+    Given an empty directory
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/local-only wp cli version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should be empty
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/local-only wp help cli`
+    Then STDERR should be empty
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/local-only wp telemetry stats`
+    Then STDOUT should contain:
+      """
+      Total runs
+      """
+    And STDOUT should contain:
+      """
+      cli version
+      """
+    And STDOUT should contain:
+      """
+      Top Commands:
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/local-only wp telemetry log --format=json`
+    Then STDOUT should contain:
+      """
+      "delivery_status": "local_only"
+      """
+    And STDOUT should contain:
+      """
+      "help_topic": "cli"
+      """
+    And STDOUT should contain:
+      """
+      "autocorrect_used": false
+      """
+    And STDOUT should not contain:
+      """
+      "outcome": "error"
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/local-only wp telemetry clear --history`
+    Then STDOUT should contain:
+      """
+      Success: Cleared 2 local history event(s).
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/local-only wp telemetry stats`
+    Then STDOUT should contain:
+      """
+      No local telemetry events recorded yet
+      """
+
+  Scenario: Record local usage stats using the JSONL fallback driver
+    Given an empty directory
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/jsonl-state WP_CLI_TELEMETRY_HISTORY_DRIVER=jsonl wp cli version`
+    Then STDOUT should contain:
+      """
+      WP-CLI
+      """
+    And STDERR should be empty
+    And the jsonl-state/history.jsonl file should exist
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/jsonl-state WP_CLI_TELEMETRY_HISTORY_DRIVER=jsonl wp telemetry stats --format=json`
+    Then STDOUT should be JSON containing:
+      """
+      {
+        "driver": "jsonl",
+        "total_runs": 1,
+        "delivery": {
+          "sent": 0,
+          "queued": 0,
+          "file": 0,
+          "local_only": 1,
+          "failed": 0
+        }
+      }
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/jsonl-state WP_CLI_TELEMETRY_HISTORY_DRIVER=jsonl wp telemetry log --command=cli --fields=command,origin,outcome,delivery`
+    Then STDOUT should be a table containing rows:
+      | command     | origin  | outcome | delivery   |
+      | cli version | bundled | success | local_only |
 
   Scenario: Record WordPress command without leaking argument values
     Given a WP install

@@ -436,12 +436,61 @@ final class Storage {
 	/**
 	 * Clear all pending events from the local queue.
 	 *
-	 * @return int Number of cleared events.
+	 * @return int|false Number of cleared events, or false if the queue file could not be cleared.
 	 */
-	public function clear_queue(): int {
-		$events = $this->drain_queue();
+	public function clear_queue(): int|false {
+		$path = $this->get_queue_path();
+		if ( ! is_file( $path ) ) {
+			return 0;
+		}
 
-		return count( $events );
+		$fp = @fopen( $path, 'r+b' );
+		if ( false === $fp ) {
+			return false;
+		}
+
+		try {
+			if ( ! flock( $fp, LOCK_EX ) ) {
+				return false;
+			}
+
+			$contents = stream_get_contents( $fp );
+			if ( false === $contents ) {
+				return false;
+			}
+
+			if ( ! rewind( $fp ) || ! ftruncate( $fp, 0 ) || ! fflush( $fp ) ) {
+				return false;
+			}
+
+			$count = 0;
+			if ( '' !== trim( $contents ) ) {
+				foreach ( explode( "\n", trim( $contents ) ) as $line ) {
+					$trimmed = trim( $line );
+					if ( '' === $trimmed ) {
+						continue;
+					}
+
+					$decoded = json_decode( $trimmed, true );
+					if ( ! is_array( $decoded ) ) {
+						continue;
+					}
+
+					try {
+						/** @var array<string, mixed> $decoded */
+						Event::from_array( $decoded );
+						++$count;
+					} catch ( \InvalidArgumentException ) {
+						continue;
+					}
+				}
+			}
+
+			return $count;
+		} finally {
+			flock( $fp, LOCK_UN );
+			fclose( $fp );
+		}
 	}
 
 	/**

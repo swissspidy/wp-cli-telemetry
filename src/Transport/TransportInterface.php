@@ -17,7 +17,7 @@ use WP_CLI\Telemetry\Event;
 interface TransportInterface {
 
 	/**
-	 * Return the short identifier for this transport (e.g. "http", "ga4", "posthog", "plausible", "file", "null").
+	 * Return the short identifier for this transport (e.g. "otlp", "file", "null").
 	 *
 	 * @return string
 	 */

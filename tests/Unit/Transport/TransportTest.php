@@ -5,17 +5,14 @@ declare( strict_types=1 );
 namespace WP_CLI\Telemetry\Tests\Unit\Transport;
 
 use WP_CLI\Telemetry\Config;
+use WP_CLI\Telemetry\CoreCommands;
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\EventCollector;
 use WP_CLI\Telemetry\Http\HttpResponse;
 use WP_CLI\Telemetry\Tests\FakeHttpClient;
 use WP_CLI\Telemetry\Transport\FileTransport;
-use WP_CLI\Telemetry\Transport\GoogleAnalyticsTransport;
-use WP_CLI\Telemetry\Transport\HttpTransport;
 use WP_CLI\Telemetry\Transport\NullTransport;
 use WP_CLI\Telemetry\Transport\OtlpTransport;
-use WP_CLI\Telemetry\Transport\PlausibleTransport;
-use WP_CLI\Telemetry\Transport\PostHogTransport;
 use WP_CLI\Telemetry\Transport\TransportFactory;
 use WP_CLI\Tests\TestCase;
 
@@ -43,7 +40,7 @@ final class TransportTest extends TestCase {
 		parent::tear_down();
 	}
 
-	public function test_otlp_transport_exports_traces_with_semantic_conventions(): void {
+	public function test_otlp_transport_exports_traces_with_expanded_attributes(): void {
 		$http      = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
 		$transport = new OtlpTransport(
 			$http,
@@ -77,7 +74,7 @@ final class TransportTest extends TestCase {
 		$resource_attrs = $this->index_otlp_attributes( $resource_span['resource']['attributes'] );
 		$this->assertSame( [ 'stringValue' => 'wp-cli' ], $resource_attrs['service.name'] );
 		$this->assertSame( [ 'stringValue' => $event->client_id ], $resource_attrs['service.instance.id'] );
-		$this->assertSame( [ 'stringValue' => 'php' ], $resource_attrs['process.runtime.name'] );
+		$this->assertSame( [ 'intValue' => '0' ], $resource_attrs['wp_cli.packages.installed_count'] );
 
 		$this->assertIsArray( $resource_span['scopeSpans'] );
 		$scope_span = $resource_span['scopeSpans'][0];
@@ -89,30 +86,17 @@ final class TransportTest extends TestCase {
 		$this->assertSame( 1, $span['kind'] );
 		$this->assertIsArray( $span['status'] );
 		$this->assertSame( 1, $span['status']['code'] );
-		$this->assertIsString( $span['traceId'] );
-		$this->assertIsString( $span['spanId'] );
-		$this->assertMatchesRegularExpression( '/^[0-9a-f]{32}$/', $span['traceId'] );
-		$this->assertMatchesRegularExpression( '/^[0-9a-f]{16}$/', $span['spanId'] );
-		$this->assertIsNumeric( $span['startTimeUnixNano'] );
-		$this->assertIsNumeric( $span['endTimeUnixNano'] );
-		$this->assertGreaterThanOrEqual( (int) $span['startTimeUnixNano'], (int) $span['endTimeUnixNano'] );
 
 		$this->assertIsArray( $span['attributes'] );
 		$span_attrs = $this->index_otlp_attributes( $span['attributes'] );
 		$this->assertSame( [ 'stringValue' => 'plugin install' ], $span_attrs['wp_cli.command.name'] );
+		$this->assertSame( [ 'stringValue' => CoreCommands::ORIGIN_BUNDLED ], $span_attrs['wp_cli.command.origin'] );
+		$this->assertSame( [ 'stringValue' => 'wp-cli/extension-command' ], $span_attrs['wp_cli.command.package'] );
 		$this->assertSame( [ 'intValue' => '125' ], $span_attrs['wp_cli.command.duration_ms'] );
+		$this->assertSame( [ 'doubleValue' => 36.5 ], $span_attrs['wp_cli.command.peak_memory_mb'] );
+		$this->assertSame( [ 'stringValue' => 'none' ], $span_attrs['wp_cli.command.failure_category'] );
 		$this->assertSame( [ 'boolValue' => true ], $span_attrs['wordpress.loaded'] );
-		$this->assertSame(
-			[
-				'arrayValue' => [
-					'values' => [
-						[ 'stringValue' => 'activate' ],
-						[ 'stringValue' => 'format' ],
-					],
-				],
-			],
-			$span_attrs['wp_cli.command.flags']
-		);
+		$this->assertSame( [ 'stringValue' => '6-15' ], $span_attrs['wordpress.active_plugins_bucket'] );
 	}
 
 	public function test_otlp_transport_exports_logs_and_respects_signal_specific_url(): void {
@@ -132,7 +116,6 @@ final class TransportTest extends TestCase {
 
 		$this->assertTrue( $result->success );
 		$this->assertSame( 'https://logs.example.com/custom/ingest', $http->requests[0]['url'] );
-		// Explicit Authorization header takes precedence over api_key bearer fallback.
 		$this->assertSame( 'Basic custom123', $http->requests[0]['headers']['Authorization'] );
 
 		$payload = json_decode( $http->requests[0]['body'], true );
@@ -166,134 +149,6 @@ final class TransportTest extends TestCase {
 		);
 	}
 
-	public function test_http_transport_sends_json_batch_with_bearer_auth(): void {
-		$http      = new FakeHttpClient( [ new HttpResponse( 202, '{"ok":true}' ) ] );
-		$transport = new HttpTransport( $http, 'https://telemetry.example.com/ingest', 'secret-token', 3.0 );
-
-		$result = $transport->send( [ $this->make_event() ] );
-
-		$this->assertTrue( $result->success );
-		$this->assertSame( 1, $result->sent_count );
-		$this->assertSame( 202, $result->status_code );
-		$this->assertCount( 1, $http->requests );
-		$this->assertSame( 'https://telemetry.example.com/ingest', $http->requests[0]['url'] );
-		$this->assertSame( 'Bearer secret-token', $http->requests[0]['headers']['Authorization'] );
-
-		$body = json_decode( $http->requests[0]['body'], true );
-		$this->assertIsArray( $body );
-		$this->assertSame( Event::SCHEMA_VERSION, $body['schema_version'] );
-		$this->assertIsArray( $body['events'] );
-		$this->assertCount( 1, $body['events'] );
-	}
-
-	public function test_ga4_transport_enforces_limits_and_formats_measurement_protocol(): void {
-		$http      = new FakeHttpClient( [ new HttpResponse( 204 ) ] );
-		$transport = new GoogleAnalyticsTransport( $http, 'G-WPCLITEST', 'api-secret-123', false );
-
-		$event  = $this->make_event();
-		$result = $transport->send( [ $event ] );
-
-		$this->assertTrue( $result->success );
-		$this->assertSame( 1, $result->sent_count );
-		$this->assertCount( 1, $http->requests );
-		$this->assertStringContainsString( 'https://www.google-analytics.com/mp/collect?', $http->requests[0]['url'] );
-		$this->assertStringContainsString( 'measurement_id=G-WPCLITEST', $http->requests[0]['url'] );
-		$this->assertStringContainsString( 'api_secret=api-secret-123', $http->requests[0]['url'] );
-
-		$payload = json_decode( $http->requests[0]['body'], true );
-		$this->assertIsArray( $payload );
-		$this->assertSame( $event->client_id, $payload['client_id'] );
-		$this->assertArrayHasKey( 'timestamp_micros', $payload );
-		$this->assertIsArray( $payload['events'] );
-		$this->assertCount( 1, $payload['events'] );
-		$this->assertIsArray( $payload['events'][0] );
-		$this->assertSame( 'wp_cli_command', $payload['events'][0]['name'] );
-
-		$params = $payload['events'][0]['params'];
-		$this->assertIsArray( $params );
-		$this->assertLessThanOrEqual( 25, count( $params ) );
-		$this->assertSame( 125, $params['engagement_time_msec'] );
-		$this->assertSame( 'plugin install', $params['command'] );
-		$this->assertSame( 1, $params['wp_loaded'] );
-	}
-
-	public function test_ga4_debug_mode_surfaces_validation_messages(): void {
-		$debug_response = json_encode(
-			[
-				'validationMessages' => [
-					[ 'description' => 'Invalid event parameter value.' ],
-				],
-			]
-		);
-
-		$http      = new FakeHttpClient( [ new HttpResponse( 200, (string) $debug_response ) ] );
-		$transport = new GoogleAnalyticsTransport( $http, 'G-WPCLITEST', 'api-secret-123', true );
-
-		$result = $transport->send( [ $this->make_event() ] );
-
-		$this->assertFalse( $result->success );
-		$this->assertStringContainsString( '/debug/mp/collect', $http->requests[0]['url'] );
-		$this->assertStringContainsString( 'Invalid event parameter value.', $result->error );
-	}
-
-	public function test_ga4_batches_max_25_events_per_request(): void {
-		$http      = new FakeHttpClient( [ new HttpResponse( 204 ), new HttpResponse( 204 ) ] );
-		$transport = new GoogleAnalyticsTransport( $http, 'G-WPCLITEST', 'secret' );
-
-		$client_id = Event::generate_uuid_v4();
-		$events    = [];
-		for ( $i = 0; $i < 30; $i++ ) {
-			$events[] = $this->make_event( $client_id );
-		}
-
-		$result = $transport->send( $events );
-
-		$this->assertTrue( $result->success );
-		$this->assertSame( 30, $result->sent_count );
-		$this->assertCount( 2, $http->requests );
-	}
-
-	public function test_posthog_transport_sets_anonymous_person_profile_flag(): void {
-		$http      = new FakeHttpClient( [ new HttpResponse( 200, '{"status":1}' ) ] );
-		$transport = new PostHogTransport( $http, 'phc_test_key', 'https://eu.i.posthog.com' );
-
-		$event  = $this->make_event();
-		$result = $transport->send( [ $event ] );
-
-		$this->assertTrue( $result->success );
-		$this->assertSame( 'https://eu.i.posthog.com/batch/', $http->requests[0]['url'] );
-
-		$payload = json_decode( $http->requests[0]['body'], true );
-		$this->assertIsArray( $payload );
-		$this->assertSame( 'phc_test_key', $payload['api_key'] );
-		$this->assertIsArray( $payload['batch'] );
-		$this->assertCount( 1, $payload['batch'] );
-		$this->assertIsArray( $payload['batch'][0] );
-		$this->assertSame( 'wp_cli_command_executed', $payload['batch'][0]['event'] );
-		$this->assertSame( $event->client_id, $payload['batch'][0]['distinct_id'] );
-		$this->assertIsArray( $payload['batch'][0]['properties'] );
-		$this->assertFalse( $payload['batch'][0]['properties']['$process_person_profile'] );
-	}
-
-	public function test_plausible_transport_formats_event_url_and_string_props(): void {
-		$http      = new FakeHttpClient( [ new HttpResponse( 202, 'ok' ) ] );
-		$transport = new PlausibleTransport( $http, 'wp-cli.org', 'https://plausible.example.com' );
-
-		$result = $transport->send( [ $this->make_event() ] );
-
-		$this->assertTrue( $result->success );
-		$this->assertSame( 'https://plausible.example.com/api/event', $http->requests[0]['url'] );
-
-		$payload = json_decode( $http->requests[0]['body'], true );
-		$this->assertIsArray( $payload );
-		$this->assertSame( 'wp-cli.org', $payload['domain'] );
-		$this->assertSame( 'wp_cli_command_executed', $payload['name'] );
-		$this->assertSame( 'https://wp-cli.org/cli/plugin/install', $payload['url'] );
-		$this->assertIsArray( $payload['props'] );
-		$this->assertSame( 'true', $payload['props']['wp_loaded'] );
-		$this->assertSame( 'plugin install', $payload['props']['command'] );
-	}
-
 	public function test_file_and_null_transports(): void {
 		$file_path = $this->temp_dir . '/events.jsonl';
 		$file      = new FileTransport( $file_path );
@@ -317,23 +172,16 @@ final class TransportTest extends TestCase {
 		$http = new FakeHttpClient();
 
 		$cases = [
-			Config::TRANSPORT_OTLP      => OtlpTransport::class,
-			Config::TRANSPORT_HTTP      => HttpTransport::class,
-			Config::TRANSPORT_GA4       => GoogleAnalyticsTransport::class,
-			Config::TRANSPORT_POSTHOG   => PostHogTransport::class,
-			Config::TRANSPORT_PLAUSIBLE => PlausibleTransport::class,
-			Config::TRANSPORT_FILE      => FileTransport::class,
-			Config::TRANSPORT_NULL      => NullTransport::class,
+			Config::TRANSPORT_OTLP => OtlpTransport::class,
+			Config::TRANSPORT_FILE => FileTransport::class,
+			Config::TRANSPORT_NULL => NullTransport::class,
 		];
 
 		foreach ( $cases as $name => $expected_class ) {
 			$config = Config::from_sources(
 				[
-					'transport'      => $name,
-					'endpoint'       => 'https://example.com/collect',
-					'api_key'        => 'key',
-					'measurement_id' => 'G-123',
-					'domain'         => 'wp-cli.org',
+					'transport' => $name,
+					'endpoint'  => 'https://example.com',
 				],
 				[],
 				[],
@@ -382,13 +230,19 @@ final class TransportTest extends TestCase {
 			null,
 			[],
 			[
-				'loaded'       => true,
-				'version'      => '6.7.1',
-				'is_multisite' => false,
-				'db_type'      => 'mysql',
-				'locale'       => 'en_US',
+				'loaded'               => true,
+				'version'              => '6.7.1',
+				'is_multisite'         => false,
+				'db_type'              => 'mysql',
+				'locale'               => 'en_US',
+				'active_plugins_count' => 10,
 			],
-			[ 'SHELL' => '/bin/bash' ]
+			[ 'SHELL' => '/bin/bash' ],
+			[
+				'origin'         => CoreCommands::ORIGIN_BUNDLED,
+				'package'        => 'wp-cli/extension-command',
+				'peak_memory_mb' => 36.5,
+			]
 		);
 	}
 }

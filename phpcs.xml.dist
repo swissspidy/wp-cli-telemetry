@@ -49,6 +49,8 @@
 		<exclude-pattern>/src/Dispatcher.php</exclude-pattern>
 		<exclude-pattern>/src/EventCollector.php</exclude-pattern>
 		<exclude-pattern>/src/Transport/FileTransport.php</exclude-pattern>
+		<exclude-pattern>/src/History/SqliteHistoryStore.php</exclude-pattern>
+		<exclude-pattern>/src/History/JsonlHistoryStore.php</exclude-pattern>
 	</rule>
 
 	<!-- Allow snake_case or camelCase test method names and relaxed checks in tests. -->

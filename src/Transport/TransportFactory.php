@@ -29,39 +29,13 @@ final class TransportFactory {
 		$client = $http_client ?? new CurlHttpClient();
 
 		return match ( $config->transport ) {
-			Config::TRANSPORT_HTTP      => new HttpTransport(
-				$client,
-				$config->endpoint,
-				$config->api_key,
-				$config->timeout
-			),
-			Config::TRANSPORT_GA4       => new GoogleAnalyticsTransport(
-				$client,
-				$config->measurement_id,
-				$config->api_key,
-				$config->debug,
-				$config->endpoint,
-				$config->timeout
-			),
-			Config::TRANSPORT_POSTHOG   => new PostHogTransport(
-				$client,
-				$config->api_key,
-				'' !== $config->endpoint ? $config->endpoint : PostHogTransport::DEFAULT_HOST,
-				$config->timeout
-			),
-			Config::TRANSPORT_PLAUSIBLE => new PlausibleTransport(
-				$client,
-				$config->domain,
-				'' !== $config->endpoint ? $config->endpoint : PlausibleTransport::DEFAULT_HOST,
-				$config->timeout
-			),
-			Config::TRANSPORT_FILE      => new FileTransport(
+			Config::TRANSPORT_FILE => new FileTransport(
 				'' !== $config->endpoint
 					? $config->endpoint
 					: rtrim( $config->storage_dir, '/\\' ) . '/events.jsonl'
 			),
-			Config::TRANSPORT_NULL      => new NullTransport(),
-			default                     => new OtlpTransport(
+			Config::TRANSPORT_NULL => new NullTransport(),
+			default                => new OtlpTransport(
 				$client,
 				$config->endpoint,
 				$config->otlp_signal,

@@ -14,28 +14,31 @@ use WP_CLI\Utils;
 use WP_CLI_Command;
 
 /**
- * Inspects, tests, and manages anonymous WP-CLI telemetry.
+ * Inspects, tests, and manages anonymous WP-CLI telemetry and local usage stats.
  *
  * ## EXAMPLES
  *
  *     # View current telemetry status and configuration.
  *     $ wp telemetry status
  *
- *     # Preview the exact anonymized payload without sending anything.
- *     $ wp telemetry preview
+ *     # View personal local WP-CLI usage statistics.
+ *     $ wp telemetry stats
+ *
+ *     # Audit recent anonymized telemetry events recorded locally.
+ *     $ wp telemetry log
+ *
+ *     # Preview an anonymized payload without sending anything.
+ *     $ wp telemetry preview --wire
  *
  *     # Temporarily pause telemetry collection.
  *     $ wp telemetry disable
- *
- *     # Resume telemetry collection.
- *     $ wp telemetry enable
  *
  * @when before_wp_load
  */
 final class TelemetryCommand extends WP_CLI_Command {
 
 	/**
-	 * Display current telemetry status, configuration, and queue details.
+	 * Display current telemetry status, configuration, queue, and local history details.
 	 *
 	 * ## OPTIONS
 	 *
@@ -62,9 +65,10 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$telemetry = Telemetry::instance();
 		$config    = $telemetry->resolve_config();
 		$storage   = $telemetry->create_storage( $config );
+		$history   = $telemetry->create_history_store( $config );
 
 		$last_flush = $storage->get_last_flush_at();
-		$endpoint   = '' !== $config->endpoint ? $config->endpoint : '(default / not set)';
+		$endpoint   = '' !== $config->endpoint ? $config->endpoint : '(not set)';
 
 		$rows = [
 			[
@@ -96,20 +100,24 @@ final class TelemetryCommand extends WP_CLI_Command {
 				'value'   => PrivacySanitizer::mask_secret( $config->api_key ),
 			],
 			[
-				'setting' => 'measurement_id',
-				'value'   => '' !== $config->measurement_id ? $config->measurement_id : '(not set)',
-			],
-			[
-				'setting' => 'domain',
-				'value'   => '' !== $config->domain ? $config->domain : '(not set)',
-			],
-			[
 				'setting' => 'delivery_mode',
 				'value'   => $config->mode,
 			],
 			[
 				'setting' => 'include_custom_commands',
 				'value'   => $config->include_custom_commands ? 'yes' : 'no',
+			],
+			[
+				'setting' => 'local_history',
+				'value'   => $config->local_history ? 'yes' : 'no',
+			],
+			[
+				'setting' => 'history_driver',
+				'value'   => $history->get_driver(),
+			],
+			[
+				'setting' => 'history_events',
+				'value'   => (string) $history->count(),
 			],
 			[
 				'setting' => 'client_id',
@@ -135,6 +143,254 @@ final class TelemetryCommand extends WP_CLI_Command {
 
 		$format = Utils\get_flag_value( $assoc_args, 'format', 'table' );
 		Utils\format_items( is_string( $format ) ? $format : 'table', $rows, [ 'setting', 'value' ] );
+	}
+
+	/**
+	 * Display personal local WP-CLI usage statistics from the rolling local history store.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--days=<days>]
+	 * : Lookback window in days (use 0 for all retained history).
+	 * ---
+	 * default: 30
+	 * ---
+	 *
+	 * [--top=<number>]
+	 * : Number of top commands and flags to display.
+	 * ---
+	 * default: 10
+	 * ---
+	 *
+	 * [--format=<format>]
+	 * : Render output in a particular format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     $ wp telemetry stats
+	 *     $ wp telemetry stats --days=7 --top=5
+	 *     $ wp telemetry stats --format=json
+	 *
+	 * @param array<int, string>   $args       Positional arguments.
+	 * @param array<string, mixed> $assoc_args Associative arguments.
+	 * @return void
+	 */
+	public function stats( array $args, array $assoc_args ): void {
+		$telemetry = Telemetry::instance();
+		$config    = $telemetry->resolve_config();
+		$history   = $telemetry->create_history_store( $config );
+
+		$days_raw = Utils\get_flag_value( $assoc_args, 'days', '30' );
+		$days     = is_numeric( $days_raw ) ? max( 0, (int) $days_raw ) : 30;
+
+		$top_raw = Utils\get_flag_value( $assoc_args, 'top', '10' );
+		$top     = is_numeric( $top_raw ) ? max( 1, min( 100, (int) $top_raw ) ) : 10;
+
+		$format  = Utils\get_flag_value( $assoc_args, 'format', 'table' );
+		$summary = $history->summarize( $days, $top );
+
+		if ( 'json' === $format ) {
+			$encoded = json_encode( $summary, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
+			if ( false === $encoded ) {
+				WP_CLI::error( 'Failed to encode stats as JSON.' );
+			}
+			WP_CLI::line( $encoded );
+			return;
+		}
+
+		if ( 'yaml' === $format ) {
+			WP_CLI::line( \Mustangostang\Spyc::YAMLDump( $summary, 2, 0 ) );
+			return;
+		}
+
+		if ( 0 === $summary['total_runs'] ) {
+			WP_CLI::log(
+				sprintf(
+					'No local telemetry events recorded yet (driver: %s, window: %s).',
+					$summary['driver'],
+					$days > 0 ? sprintf( 'last %d day(s)', $days ) : 'all time'
+				)
+			);
+			return;
+		}
+
+		$window_label = $days > 0 ? sprintf( 'Last %d day(s)', $days ) : 'All retained history';
+		$overview     = [
+			[
+				'metric' => 'Window',
+				'value'  => $window_label,
+			],
+			[
+				'metric' => 'History driver',
+				'value'  => $summary['driver'],
+			],
+			[
+				'metric' => 'Total runs',
+				'value'  => (string) $summary['total_runs'],
+			],
+			[
+				'metric' => 'Delivery',
+				'value'  => sprintf(
+					'sent: %d, queued: %d, file: %d, local_only: %d, failed: %d',
+					$summary['delivery'][ Dispatcher::STATUS_SENT ] ?? 0,
+					$summary['delivery'][ Dispatcher::STATUS_QUEUED ] ?? 0,
+					$summary['delivery'][ Dispatcher::STATUS_FILE ] ?? 0,
+					$summary['delivery'][ Dispatcher::STATUS_LOCAL_ONLY ] ?? 0,
+					$summary['delivery'][ Dispatcher::STATUS_FAILED ] ?? 0
+				),
+			],
+			[
+				'metric' => 'Success rate',
+				'value'  => sprintf( '%.1f%% (%d ok / %d error)', $summary['success_rate'], $summary['success_runs'], $summary['error_runs'] ),
+			],
+			[
+				'metric' => 'Duration (avg / p50 / p95)',
+				'value'  => sprintf( '%.1f ms / %d ms / %d ms', $summary['avg_duration_ms'], $summary['p50_duration_ms'], $summary['p95_duration_ms'] ),
+			],
+			[
+				'metric' => 'Avg peak memory',
+				'value'  => sprintf( '%.1f MB', $summary['avg_peak_memory_mb'] ),
+			],
+			[
+				'metric' => 'Command origins',
+				'value'  => sprintf(
+					'bundled: %d, official_package: %d, custom: %d',
+					$summary['origins'][ CoreCommands::ORIGIN_BUNDLED ] ?? 0,
+					$summary['origins'][ CoreCommands::ORIGIN_OFFICIAL_PACKAGE ] ?? 0,
+					$summary['origins'][ CoreCommands::ORIGIN_CUSTOM ] ?? 0
+				),
+			],
+		];
+
+		Utils\format_items( 'table', $overview, [ 'metric', 'value' ] );
+
+		if ( [] !== $summary['top_commands'] ) {
+			WP_CLI::line( '' );
+			WP_CLI::line( 'Top Commands:' );
+			Utils\format_items(
+				'table',
+				$summary['top_commands'],
+				[ 'command', 'origin', 'runs', 'share_pct', 'avg_duration_ms', 'error_rate' ]
+			);
+		}
+
+		if ( [] !== $summary['top_flags'] ) {
+			WP_CLI::line( '' );
+			WP_CLI::line( 'Top Flags:' );
+			Utils\format_items( 'table', $summary['top_flags'], [ 'flag', 'uses' ] );
+		}
+	}
+
+	/**
+	 * Audit recent anonymized telemetry events stored locally.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--limit=<number>]
+	 * : Maximum number of recent events to display.
+	 * ---
+	 * default: 20
+	 * ---
+	 *
+	 * [--command=<command>]
+	 * : Filter events by command name or prefix (e.g. "plugin").
+	 *
+	 * [--fields=<fields>]
+	 * : Limit the output to specific table fields (comma-separated).
+	 *
+	 * [--format=<format>]
+	 * : Render output in a particular format.
+	 * ---
+	 * default: table
+	 * options:
+	 *   - table
+	 *   - json
+	 *   - yaml
+	 * ---
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     $ wp telemetry log
+	 *     $ wp telemetry log --limit=5 --format=json
+	 *     $ wp telemetry log --command=plugin --fields=command,origin,outcome
+	 *
+	 * @param array<int, string>   $args       Positional arguments.
+	 * @param array<string, mixed> $assoc_args Associative arguments.
+	 * @return void
+	 */
+	public function log( array $args, array $assoc_args ): void {
+		$telemetry = Telemetry::instance();
+		$config    = $telemetry->resolve_config();
+		$history   = $telemetry->create_history_store( $config );
+
+		$limit_raw = Utils\get_flag_value( $assoc_args, 'limit', '20' );
+		$limit     = is_numeric( $limit_raw ) ? max( 1, min( 500, (int) $limit_raw ) ) : 20;
+
+		$cmd_filter = Utils\get_flag_value( $assoc_args, 'command', null );
+		$filter     = is_string( $cmd_filter ) && '' !== trim( $cmd_filter ) ? trim( $cmd_filter ) : null;
+
+		$format  = Utils\get_flag_value( $assoc_args, 'format', 'table' );
+		$records = $history->recent( $limit, $filter );
+
+		if ( 'json' === $format ) {
+			$payload = array_map(
+				static fn ( array $record ): array => [
+					'delivery_status' => $record['delivery_status'],
+					'event'           => $record['event'],
+				],
+				$records
+			);
+			$encoded = json_encode( $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
+			if ( false === $encoded ) {
+				WP_CLI::error( 'Failed to encode telemetry log as JSON.' );
+			}
+			WP_CLI::line( $encoded );
+			return;
+		}
+
+		if ( 'yaml' === $format ) {
+			WP_CLI::line( \Mustangostang\Spyc::YAMLDump( $records, 2, 0 ) );
+			return;
+		}
+
+		if ( [] === $records ) {
+			WP_CLI::log( 'No matching local telemetry events found.' );
+			return;
+		}
+
+		$default_fields = [ 'timestamp', 'command', 'origin', 'flags', 'duration_ms', 'memory_mb', 'outcome', 'delivery' ];
+		$fields_raw     = Utils\get_flag_value( $assoc_args, 'fields', null );
+		$fields         = $default_fields;
+		if ( is_string( $fields_raw ) && '' !== trim( $fields_raw ) ) {
+			$requested = array_values( array_filter( array_map( 'trim', explode( ',', $fields_raw ) ), static fn ( string $f ): bool => '' !== $f ) );
+			$valid     = array_values( array_intersect( $requested, $default_fields ) );
+			if ( [] !== $valid ) {
+				$fields = $valid;
+			}
+		}
+
+		$rows = array_map(
+			static fn ( array $record ): array => [
+				'timestamp'   => $record['timestamp'],
+				'command'     => $record['command_name'],
+				'origin'      => $record['command_origin'],
+				'flags'       => implode( ',', $record['flags'] ),
+				'duration_ms' => (string) $record['duration_ms'],
+				'memory_mb'   => sprintf( '%.1f', $record['peak_memory_mb'] ),
+				'outcome'     => $record['outcome'],
+				'delivery'    => $record['delivery_status'],
+			],
+			$records
+		);
+
+		Utils\format_items( 'table', $rows, $fields );
 	}
 
 	/**
@@ -193,7 +449,11 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$clear_queue = (bool) Utils\get_flag_value( $assoc_args, 'clear-queue', false );
 		if ( $clear_queue ) {
 			$cleared = $storage->clear_queue();
-			WP_CLI::log( sprintf( 'Cleared %d queued event(s).', $cleared ) );
+			if ( false === $cleared ) {
+				WP_CLI::warning( 'Failed to clear queued telemetry events.' );
+			} else {
+				WP_CLI::log( sprintf( 'Cleared %d queued event(s).', $cleared ) );
+			}
 		}
 
 		WP_CLI::success( 'Anonymous WP-CLI telemetry is disabled.' );
@@ -211,7 +471,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 	 * ---
 	 *
 	 * [--wire]
-	 * : Show the transport-specific wire payload (e.g. GA4, PostHog, Plausible, HTTP) instead of the canonical event schema.
+	 * : Show the transport-specific wire payload (e.g. OTLP/HTTP JSON) instead of the canonical event schema.
 	 *
 	 * [--format=<format>]
 	 * : Output format.
@@ -241,6 +501,9 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$wire        = (bool) Utils\get_flag_value( $assoc_args, 'wire', false );
 		$format      = Utils\get_flag_value( $assoc_args, 'format', 'json' );
 
+		$origin  = CoreCommands::fallback_origin( $command );
+		$package = CoreCommands::ORIGIN_BUNDLED === $origin ? 'wp-cli/wp-cli' : null;
+
 		$event = $telemetry->get_collector()->collect(
 			$storage->get_or_create_client_id(),
 			Event::NAME_COMMAND_EXECUTED,
@@ -253,7 +516,16 @@ final class TelemetryCommand extends WP_CLI_Command {
 			[ 'format', 'status' ],
 			142,
 			'success',
-			$config->include_custom_commands
+			$config->include_custom_commands,
+			null,
+			null,
+			null,
+			null,
+			[
+				'origin'         => $origin,
+				'package'        => $package,
+				'peak_memory_mb' => 24.0,
+			]
 		);
 
 		$payload = $wire
@@ -288,7 +560,17 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$telemetry = Telemetry::instance();
 		$config    = $telemetry->resolve_config();
 
-		if ( ! $config->is_transport_configured() && null === $telemetry->get_custom_transport() ) {
+		if ( ! $config->enabled ) {
+			WP_CLI::error(
+				sprintf( 'Telemetry is disabled (%s).', $config->disabled_reason ?? 'opted out' )
+			);
+		}
+
+		if ( Config::TRANSPORT_NULL === $config->transport ) {
+			WP_CLI::error( 'Telemetry transport is set to "null" (local-only); queued events cannot be flushed remotely.' );
+		}
+
+		if ( ! $config->is_transport_configured() ) {
 			WP_CLI::error(
 				sprintf( 'Telemetry transport "%s" is not configured. Check `wp telemetry status`.', $config->transport )
 			);
@@ -323,13 +605,13 @@ final class TelemetryCommand extends WP_CLI_Command {
 	 *
 	 * ## OPTIONS
 	 *
-	 * [--validate]
-	 * : Enable backend validation mode (e.g. GA4 `/debug/mp/collect`) and print raw response details.
+	 * [--verbose]
+	 * : Print the raw backend response body if present.
 	 *
 	 * ## EXAMPLES
 	 *
 	 *     $ wp telemetry test
-	 *     $ wp telemetry test --validate
+	 *     $ wp telemetry test --verbose
 	 *
 	 * @param array<int, string>   $args       Positional arguments.
 	 * @param array<string, mixed> $assoc_args Associative arguments.
@@ -338,27 +620,11 @@ final class TelemetryCommand extends WP_CLI_Command {
 	public function test( array $args, array $assoc_args ): void {
 		$telemetry = Telemetry::instance();
 		$config    = $telemetry->resolve_config();
+		$verbose   = (bool) Utils\get_flag_value( $assoc_args, 'verbose', false );
 
-		$validate_flag = (bool) Utils\get_flag_value( $assoc_args, 'validate', false );
-		if ( $validate_flag && ! $config->debug ) {
-			$config = new Config(
-				$config->enabled,
-				$config->disabled_reason,
-				$config->transport,
-				$config->endpoint,
-				$config->api_key,
-				$config->measurement_id,
-				$config->domain,
-				Config::MODE_SYNC,
-				$config->include_custom_commands,
-				true,
-				$config->storage_dir,
-				$config->timeout,
-				$config->flush_interval,
-				$config->max_queue_size,
-				$config->otlp_signal,
-				$config->otlp_headers,
-				$config->otlp_endpoint_is_signal_specific
+		if ( ! $config->enabled ) {
+			WP_CLI::error(
+				sprintf( 'Telemetry is disabled (%s).', $config->disabled_reason ?? 'opted out' )
 			);
 		}
 
@@ -378,13 +644,21 @@ final class TelemetryCommand extends WP_CLI_Command {
 			[],
 			1,
 			'success',
-			$config->include_custom_commands
+			$config->include_custom_commands,
+			null,
+			null,
+			null,
+			null,
+			[
+				'origin'  => CoreCommands::ORIGIN_BUNDLED,
+				'package' => 'wp-cli/wp-cli',
+			]
 		);
 
 		$transport = $telemetry->create_dispatcher( $config )->resolve_transport( $config );
 		$result    = $transport->send( [ $event ] );
 
-		if ( $validate_flag && '' !== $result->response_body ) {
+		if ( $verbose && '' !== $result->response_body ) {
 			WP_CLI::log( 'Response body: ' . $result->response_body );
 		}
 
@@ -429,20 +703,61 @@ final class TelemetryCommand extends WP_CLI_Command {
 	}
 
 	/**
-	 * Clear all unsent events from the local telemetry queue.
+	 * Clear unsent queued events and/or local telemetry history.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--history]
+	 * : Clear local telemetry history (used by `wp telemetry stats` and `wp telemetry log`) instead of the send queue.
+	 *
+	 * [--all]
+	 * : Clear both the pending send queue and local telemetry history.
 	 *
 	 * ## EXAMPLES
 	 *
 	 *     $ wp telemetry clear
+	 *     $ wp telemetry clear --history
+	 *     $ wp telemetry clear --all
 	 *
 	 * @param array<int, string>   $args       Positional arguments.
 	 * @param array<string, mixed> $assoc_args Associative arguments.
 	 * @return void
 	 */
 	public function clear( array $args, array $assoc_args ): void {
-		$storage = Telemetry::instance()->create_storage();
-		$cleared = $storage->clear_queue();
+		$telemetry     = Telemetry::instance();
+		$config        = $telemetry->resolve_config();
+		$clear_history = (bool) Utils\get_flag_value( $assoc_args, 'history', false );
+		$clear_all     = (bool) Utils\get_flag_value( $assoc_args, 'all', false );
 
+		if ( $clear_all ) {
+			$queued  = $telemetry->create_storage( $config )->clear_queue();
+			$history = History\HistoryStoreFactory::clear_all( $config );
+			if ( false === $queued && false === $history ) {
+				WP_CLI::error( 'Failed to clear queued telemetry events and local telemetry history.' );
+			}
+			if ( false === $queued ) {
+				WP_CLI::error( sprintf( 'Cleared %d local history event(s), but failed to clear queued telemetry events.', (int) $history ) );
+			}
+			if ( false === $history ) {
+				WP_CLI::error( sprintf( 'Cleared %d queued event(s), but failed to clear local telemetry history.', $queued ) );
+			}
+			WP_CLI::success( sprintf( 'Cleared %d queued event(s) and %d local history event(s).', $queued, $history ) );
+			return;
+		}
+
+		if ( $clear_history ) {
+			$history = History\HistoryStoreFactory::clear_all( $config );
+			if ( false === $history ) {
+				WP_CLI::error( 'Failed to clear local telemetry history.' );
+			}
+			WP_CLI::success( sprintf( 'Cleared %d local history event(s).', $history ) );
+			return;
+		}
+
+		$cleared = $telemetry->create_storage( $config )->clear_queue();
+		if ( false === $cleared ) {
+			WP_CLI::error( 'Failed to clear queued telemetry events.' );
+		}
 		WP_CLI::success( sprintf( 'Cleared %d queued telemetry event(s).', $cleared ) );
 	}
 
@@ -457,7 +772,17 @@ final class TelemetryCommand extends WP_CLI_Command {
 			return $config->disabled_reason ?? 'Disabled';
 		}
 
-		if ( ! $config->is_transport_configured() && null === Telemetry::instance()->get_custom_transport() ) {
+		if ( Config::TRANSPORT_NULL === $config->transport ) {
+			return $config->local_history
+				? 'Local-only (transport set to "null"; recording local history only)'
+				: 'Local-only (transport set to "null")';
+		}
+
+		if ( null === Telemetry::instance()->get_custom_transport() && ! $config->will_deliver_events() ) {
+			if ( $config->local_history ) {
+				return 'Local-only (no OTLP endpoint configured; recording local history only)';
+			}
+
 			return sprintf( 'Enabled, but transport "%s" is missing required configuration.', $config->transport );
 		}
 

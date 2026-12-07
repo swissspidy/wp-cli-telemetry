@@ -10,7 +10,7 @@ use WP_CLI\Tests\TestCase;
 
 final class ConfigTest extends TestCase {
 
-	public function test_defaults_are_enabled_with_otlp_and_async_mode(): void {
+	public function test_defaults_are_enabled_with_otlp_async_and_local_history(): void {
 		$config = Config::from_sources( [], [], [], '/tmp/wp-telemetry-test' );
 
 		$this->assertTrue( $config->enabled );
@@ -21,9 +21,13 @@ final class ConfigTest extends TestCase {
 		$this->assertFalse( $config->otlp_endpoint_is_signal_specific );
 		$this->assertSame( Config::MODE_ASYNC, $config->mode );
 		$this->assertFalse( $config->include_custom_commands );
-		$this->assertFalse( $config->debug );
+		$this->assertTrue( $config->local_history );
+		$this->assertSame( Config::HISTORY_DRIVER_AUTO, $config->history_driver );
+		$this->assertSame( Config::DEFAULT_HISTORY_RETENTION_DAYS, $config->history_retention_days );
+		$this->assertSame( Config::DEFAULT_HISTORY_MAX_EVENTS, $config->history_max_events );
 		$this->assertSame( '/tmp/wp-telemetry-test', $config->storage_dir );
 		$this->assertFalse( $config->is_transport_configured() );
+		$this->assertFalse( $config->will_deliver_events() );
 	}
 
 	public function test_standard_otel_environment_variables_configure_otlp(): void {
@@ -50,6 +54,7 @@ final class ConfigTest extends TestCase {
 		);
 		$this->assertSame( 3.5, $config->timeout );
 		$this->assertTrue( $config->is_transport_configured() );
+		$this->assertTrue( $config->will_deliver_events() );
 	}
 
 	public function test_signal_specific_otel_endpoint_and_headers_take_precedence(): void {
@@ -126,89 +131,57 @@ final class ConfigTest extends TestCase {
 		$this->assertStringContainsString( 'wp telemetry disable', (string) $local_disabled->disabled_reason );
 	}
 
-	public function test_env_overrides_yaml_configuration(): void {
+	public function test_env_overrides_yaml_and_clamps_history_settings(): void {
 		$config = Config::from_sources(
 			[
-				'transport'      => 'ga4',
-				'endpoint'       => 'https://yaml.example/collect',
-				'api_key'        => 'yaml-key',
-				'measurement_id' => 'G-YAML1234',
-				'mode'           => 'async',
-				'timeout'        => 3.0,
+				'transport'              => 'file',
+				'endpoint'               => '/tmp/yaml.jsonl',
+				'mode'                   => 'async',
+				'local_history'          => true,
+				'history_driver'         => 'sqlite',
+				'history_retention_days' => 30,
 			],
 			[],
 			[
-				'WP_CLI_TELEMETRY_TRANSPORT'               => 'posthog',
-				'WP_CLI_TELEMETRY_ENDPOINT'                => 'https://eu.i.posthog.com',
-				'WP_CLI_TELEMETRY_API_KEY'                 => 'phc_env_key',
+				'WP_CLI_TELEMETRY_TRANSPORT'               => 'otlp',
+				'WP_CLI_TELEMETRY_ENDPOINT'                => 'https://otlp.example.com',
+				'WP_CLI_TELEMETRY_API_KEY'                 => 'bearer_token',
 				'WP_CLI_TELEMETRY_MODE'                    => 'sync',
 				'WP_CLI_TELEMETRY_INCLUDE_CUSTOM_COMMANDS' => '1',
-				'WP_CLI_TELEMETRY_DEBUG'                   => 'true',
+				'WP_CLI_TELEMETRY_LOCAL_HISTORY'           => '0',
+				'WP_CLI_TELEMETRY_HISTORY_DRIVER'          => 'jsonl',
+				'WP_CLI_TELEMETRY_HISTORY_RETENTION_DAYS'  => '99999',
+				'WP_CLI_TELEMETRY_HISTORY_MAX_EVENTS'      => '5',
 				'WP_CLI_TELEMETRY_TIMEOUT'                 => '99',
 				'WP_CLI_TELEMETRY_FLUSH_INTERVAL'          => '-5',
 			],
 			'/tmp/wp-telemetry-test'
 		);
 
-		$this->assertSame( Config::TRANSPORT_POSTHOG, $config->transport );
-		$this->assertSame( 'https://eu.i.posthog.com', $config->endpoint );
-		$this->assertSame( 'phc_env_key', $config->api_key );
+		$this->assertSame( Config::TRANSPORT_OTLP, $config->transport );
+		$this->assertSame( 'https://otlp.example.com', $config->endpoint );
+		$this->assertSame( 'bearer_token', $config->api_key );
 		$this->assertSame( Config::MODE_SYNC, $config->mode );
 		$this->assertTrue( $config->include_custom_commands );
-		$this->assertTrue( $config->debug );
+		$this->assertFalse( $config->local_history );
+		$this->assertSame( Config::HISTORY_DRIVER_JSONL, $config->history_driver );
+		$this->assertSame( 3650, $config->history_retention_days );
+		$this->assertSame( 10, $config->history_max_events );
 		$this->assertSame( 10.0, $config->timeout );
 		$this->assertSame( 0, $config->flush_interval );
-		$this->assertTrue( $config->is_transport_configured() );
 	}
 
-	public function test_transport_configuration_validation(): void {
-		$otlp_complete = Config::from_sources(
-			[
-				'transport' => 'otlp',
-				'endpoint'  => 'https://otlp.example.com',
-			],
-			[],
-			[],
-			'/tmp/t'
-		);
-		$this->assertTrue( $otlp_complete->is_transport_configured() );
+	public function test_unknown_transport_falls_back_to_otlp_and_null_does_not_deliver(): void {
+		$unknown = Config::from_sources( [ 'transport' => 'unsupported' ], [], [], '/tmp/t' );
+		$this->assertSame( Config::TRANSPORT_OTLP, $unknown->transport );
 
-		$ga4_incomplete = Config::from_sources(
-			[
-				'transport'      => 'ga4',
-				'measurement_id' => 'G-TEST1234',
-			],
-			[],
-			[],
-			'/tmp/t'
-		);
-		$this->assertFalse( $ga4_incomplete->is_transport_configured() );
-
-		$ga4_complete = Config::from_sources(
-			[
-				'transport'      => 'ga4',
-				'measurement_id' => 'G-TEST1234',
-				'api_key'        => 'secret-123',
-			],
-			[],
-			[],
-			'/tmp/t'
-		);
-		$this->assertTrue( $ga4_complete->is_transport_configured() );
-
-		$plausible = Config::from_sources(
-			[
-				'transport' => 'plausible',
-				'domain'    => 'wp-cli.org',
-			],
-			[],
-			[],
-			'/tmp/t'
-		);
-		$this->assertTrue( $plausible->is_transport_configured() );
+		$null = Config::from_sources( [ 'transport' => 'null' ], [], [], '/tmp/t' );
+		$this->assertTrue( $null->is_transport_configured() );
+		$this->assertFalse( $null->will_deliver_events() );
 
 		$file = Config::from_sources( [ 'transport' => 'file' ], [], [], '/tmp/t' );
 		$this->assertTrue( $file->is_transport_configured() );
+		$this->assertTrue( $file->will_deliver_events() );
 	}
 
 	public function test_worker_array_roundtrip(): void {
@@ -222,7 +195,6 @@ final class ConfigTest extends TestCase {
 					'x-dataset'     => 'wp-cli',
 				],
 				'api_key'        => 'secret-xyz',
-				'debug'          => true,
 				'timeout'        => 4.5,
 				'max_queue_size' => 120,
 			],
@@ -244,7 +216,6 @@ final class ConfigTest extends TestCase {
 			$restored->otlp_headers
 		);
 		$this->assertSame( 'secret-xyz', $restored->api_key );
-		$this->assertTrue( $restored->debug );
 		$this->assertSame( 4.5, $restored->timeout );
 		$this->assertSame( 120, $restored->max_queue_size );
 		$this->assertSame( '/tmp/wp-telemetry-worker', $restored->storage_dir );

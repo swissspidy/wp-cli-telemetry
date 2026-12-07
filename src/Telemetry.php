@@ -13,10 +13,14 @@ use WP_CLI;
 use WP_CLI\Dispatcher\CompositeCommand;
 use WP_CLI\Dispatcher\Subcommand;
 use WP_CLI\SynopsisParser;
+use WP_CLI\Telemetry\History\HistoryStoreFactory;
+use WP_CLI\Telemetry\History\HistoryStoreInterface;
 use WP_CLI\Telemetry\Transport\TransportInterface;
+use WP_CLI\Utils;
 
 /**
- * Hooks into WP-CLI's command lifecycle to collect and dispatch anonymized usage telemetry.
+ * Hooks into WP-CLI's command lifecycle to collect and dispatch anonymized usage telemetry
+ * and maintain optional local usage history.
  */
 final class Telemetry {
 
@@ -65,6 +69,20 @@ final class Telemetry {
 	private bool $completed_cleanly = false;
 
 	/**
+	 * Whether the command existed in WP-CLI's command tree.
+	 *
+	 * @var bool
+	 */
+	private bool $command_found = true;
+
+	/**
+	 * Whether the invoked command entered its `before_invoke` hook.
+	 *
+	 * @var bool
+	 */
+	private bool $command_invoked = false;
+
+	/**
 	 * High-resolution start timestamp in nanoseconds (`hrtime(true)`).
 	 *
 	 * @var int
@@ -86,6 +104,20 @@ final class Telemetry {
 	private string $command_path = '';
 
 	/**
+	 * Classified command origin (`bundled`, `official_package`, or `custom`).
+	 *
+	 * @var string
+	 */
+	private string $command_origin = CoreCommands::ORIGIN_CUSTOM;
+
+	/**
+	 * Official `wp-cli/*` package name providing the command, if applicable.
+	 *
+	 * @var string|null
+	 */
+	private ?string $command_package = null;
+
+	/**
 	 * Count of positional arguments passed to the resolved command.
 	 *
 	 * @var int
@@ -105,6 +137,55 @@ final class Telemetry {
 	 * @var array<int, string>|null
 	 */
 	private ?array $allowed_synopsis_keys = null;
+
+	/**
+	 * Whether the invoked command carries a `@deprecated` doc tag.
+	 *
+	 * @var bool
+	 */
+	private bool $is_deprecated = false;
+
+	/**
+	 * Deprecated associative flags used during this invocation.
+	 *
+	 * @var array<int, string>
+	 */
+	private array $deprecated_flags = [];
+
+	/**
+	 * Whether the user invoked the command via a command alias.
+	 *
+	 * @var bool
+	 */
+	private bool $used_alias = false;
+
+	/**
+	 * Whether WP-CLI autocorrected a misspelled command name.
+	 *
+	 * @var bool
+	 */
+	private bool $autocorrect_used = false;
+
+	/**
+	 * Whether stdin had piped data.
+	 *
+	 * @var bool
+	 */
+	private bool $has_stdin = false;
+
+	/**
+	 * Sanitized core/official command topic when running `wp help <topic>`.
+	 *
+	 * @var string|null
+	 */
+	private ?string $help_topic = null;
+
+	/**
+	 * Initial command tokens captured prior to autocorrect.
+	 *
+	 * @var array<int, string>
+	 */
+	private array $initial_args = [];
 
 	/**
 	 * Sanitized remote execution scheme (`ssh`, `docker`, etc.), if applicable.
@@ -173,9 +254,6 @@ final class Telemetry {
 	/**
 	 * Register WP-CLI lifecycle hooks and shutdown handler.
 	 *
-	 * Safe to call once at package load time; resolves configuration lazily after WP-CLI
-	 * initializes YAML configs.
-	 *
 	 * @return void
 	 */
 	public function bootstrap(): void {
@@ -189,6 +267,22 @@ final class Telemetry {
 			'after_wp_load',
 			function (): void {
 				$this->wp_loaded = true;
+			}
+		);
+
+		WP_CLI::add_hook(
+			'find_command_to_run_pre',
+			function ( array $args = [] ): void {
+				if ( [] === $this->initial_args ) {
+					$runner_args = WP_CLI::get_runner()->arguments;
+					if ( is_array( $runner_args ) && [] !== $runner_args ) {
+						/** @var array<int, string> $runner_args */
+						$this->initial_args = array_values( $runner_args );
+					} elseif ( [] !== $args ) {
+						/** @var array<int, string> $args */
+						$this->initial_args = array_values( $args );
+					}
+				}
 			}
 		);
 
@@ -223,7 +317,6 @@ final class Telemetry {
 	public function resolve_config(): Config {
 		$yaml_config = $this->read_yaml_config();
 
-		// Resolve storage directory first so we can read local config.json from the right location.
 		$bootstrap_config = Config::from_sources( $yaml_config );
 		$storage          = new Storage( $bootstrap_config->storage_dir, $bootstrap_config->max_queue_size );
 		$local_config     = $storage->read_config();
@@ -241,6 +334,18 @@ final class Telemetry {
 		$resolved = $config ?? $this->resolve_config();
 
 		return new Storage( $resolved->storage_dir, $resolved->max_queue_size );
+	}
+
+	/**
+	 * Create a HistoryStoreInterface instance for local stats and audit logging.
+	 *
+	 * @param Config|null $config Optional resolved config.
+	 * @return HistoryStoreInterface
+	 */
+	public function create_history_store( ?Config $config = null ): HistoryStoreInterface {
+		$resolved = $config ?? $this->resolve_config();
+
+		return HistoryStoreFactory::create( $resolved );
 	}
 
 	/**
@@ -266,12 +371,10 @@ final class Telemetry {
 	 * @return void
 	 */
 	public function on_before_run_command( array $args, array $assoc_args = [] ): void {
-		// Record only the primary top-level command per process invocation.
 		if ( $this->recording ) {
 			return;
 		}
 
-		// Skip shell completion lookups.
 		if ( isset( $assoc_args['completions'] ) ) {
 			return;
 		}
@@ -287,13 +390,30 @@ final class Telemetry {
 			$this->started_at_ns         = hrtime( true );
 			$this->event_name            = Event::NAME_COMMAND_EXECUTED;
 			$this->command_path          = $resolved['command_path'];
+			$this->command_origin        = $resolved['origin'];
+			$this->command_package       = $resolved['package'];
 			$this->positional_arg_count  = $resolved['positional_arg_count'];
 			$this->assoc_args            = $assoc_args;
 			$this->allowed_synopsis_keys = $resolved['allowed_synopsis_keys'];
+			$this->is_deprecated         = $resolved['is_deprecated'];
+			$this->deprecated_flags      = CommandInspector::detect_deprecated_flags( $resolved['subcommand'], $assoc_args );
+			$this->used_alias            = $resolved['used_alias'];
+			$this->autocorrect_used      = $this->detect_autocorrect_used( $args, $resolved['used_alias'] );
+			$this->has_stdin             = function_exists( 'WP_CLI\Utils\has_stdin' ) && (bool) Utils\has_stdin();
+			$this->help_topic            = $resolved['help_topic'];
+			$this->command_found         = $resolved['found'];
 			$this->remote_scheme         = null;
+			$this->command_invoked       = false;
 			$this->completed_cleanly     = false;
 
 			if ( '' !== $this->command_path && class_exists( 'WP_CLI' ) ) {
+				WP_CLI::add_hook(
+					'before_invoke:' . $this->command_path,
+					function (): void {
+						$this->command_invoked = true;
+					}
+				);
+
 				WP_CLI::add_hook(
 					'after_invoke:' . $this->command_path,
 					function (): void {
@@ -302,7 +422,6 @@ final class Telemetry {
 				);
 			}
 		} catch ( \Throwable ) {
-			// Never interrupt WP-CLI command execution.
 			$this->recording = false;
 		}
 	}
@@ -337,20 +456,30 @@ final class Telemetry {
 			$this->started_at_ns         = hrtime( true );
 			$this->event_name            = Event::NAME_REMOTE_COMMAND_EXECUTED;
 			$this->command_path          = $resolved['command_path'];
+			$this->command_origin        = $resolved['found']
+				? $resolved['origin']
+				: CoreCommands::fallback_origin( $resolved['command_path'] );
+			$this->command_package       = $resolved['package'];
 			$this->positional_arg_count  = $resolved['positional_arg_count'];
 			$this->assoc_args            = $assoc_args;
 			$this->allowed_synopsis_keys = $resolved['allowed_synopsis_keys'];
+			$this->is_deprecated         = $resolved['is_deprecated'];
+			$this->deprecated_flags      = [];
+			$this->used_alias            = $resolved['used_alias'];
+			$this->autocorrect_used      = false;
+			$this->has_stdin             = function_exists( 'WP_CLI\Utils\has_stdin' ) && (bool) Utils\has_stdin();
+			$this->help_topic            = $resolved['help_topic'];
+			$this->command_found         = true;
 			$this->remote_scheme         = PrivacySanitizer::sanitize_remote_scheme( $ssh );
-			// Remote SSH commands exit directly inside Runner::run_ssh_command();
-			// mark cleanly completed unless a fatal PHP error occurs.
-			$this->completed_cleanly = true;
+			$this->command_invoked       = true;
+			$this->completed_cleanly     = true;
 		} catch ( \Throwable ) {
 			$this->recording = false;
 		}
 	}
 
 	/**
-	 * Finalize and dispatch the recorded telemetry event during PHP shutdown.
+	 * Finalize, record locally (when enabled), and dispatch the telemetry event on PHP shutdown.
 	 *
 	 * @return void
 	 */
@@ -367,13 +496,24 @@ final class Telemetry {
 				return;
 			}
 
-			if ( null === $this->custom_transport && ! $config->is_transport_configured() ) {
+			$will_deliver = null !== $this->custom_transport || $config->will_deliver_events();
+			if ( ! $will_deliver && ! $config->local_history ) {
 				return;
 			}
 
 			$elapsed_ns  = max( 0, hrtime( true ) - $this->started_at_ns );
 			$duration_ms = (int) round( $elapsed_ns / 1_000_000 );
-			$outcome     = $this->determine_outcome();
+
+			if ( ! $this->autocorrect_used && class_exists( 'WP_CLI' ) ) {
+				$final_runner_args = WP_CLI::get_runner()->arguments;
+				if ( is_array( $final_runner_args ) && [] !== $final_runner_args ) {
+					/** @var array<int, string> $final_runner_args */
+					$this->autocorrect_used = $this->detect_autocorrect_used( array_values( $final_runner_args ), $this->used_alias );
+				}
+			}
+
+			$outcome          = $this->determine_outcome();
+			$failure_category = $this->determine_failure_category( $outcome );
 
 			$storage   = $this->create_storage( $config );
 			$client_id = $storage->get_or_create_client_id();
@@ -392,11 +532,37 @@ final class Telemetry {
 				$config->include_custom_commands,
 				$this->remote_scheme,
 				null,
-				$wp_snapshot
+				$wp_snapshot,
+				null,
+				[
+					'origin'           => $this->command_origin,
+					'package'          => $this->command_package,
+					'peak_memory_mb'   => round( memory_get_peak_usage( true ) / 1048576, 1 ),
+					'failure_category' => $failure_category,
+					'is_deprecated'    => $this->is_deprecated,
+					'deprecated_flags' => $this->deprecated_flags,
+					'used_alias'       => $this->used_alias,
+					'autocorrect_used' => $this->autocorrect_used,
+					'has_stdin'        => $this->has_stdin,
+					'help_topic'       => $this->help_topic,
+				]
 			);
 
-			$dispatcher = $this->create_dispatcher( $config );
-			$dispatcher->dispatch( $event, $config );
+			$delivery_status = Dispatcher::STATUS_LOCAL_ONLY;
+			if ( $will_deliver ) {
+				try {
+					$delivery_status = $this->create_dispatcher( $config )->dispatch( $event, $config );
+				} catch ( \Throwable $e ) {
+					$delivery_status = Dispatcher::STATUS_FAILED;
+					if ( class_exists( 'WP_CLI' ) ) {
+						WP_CLI::debug( 'Telemetry delivery error: ' . $e->getMessage(), 'telemetry' );
+					}
+				}
+			}
+
+			if ( $config->local_history ) {
+				$this->create_history_store( $config )->record( $event, $delivery_status );
+			}
 		} catch ( \Throwable $e ) {
 			if ( class_exists( 'WP_CLI' ) ) {
 				WP_CLI::debug( 'Telemetry shutdown error: ' . $e->getMessage(), 'telemetry' );
@@ -406,9 +572,6 @@ final class Telemetry {
 
 	/**
 	 * Extract declared associative/flag parameter names from a WP-CLI command synopsis.
-	 *
-	 * Returns `null` if the synopsis allows generic `--<field>=<value>` arguments or is empty,
-	 * signaling the sanitizer to fall back to heuristic key filtering.
 	 *
 	 * @param string $synopsis Command synopsis string.
 	 * @return array<int, string>|null
@@ -437,50 +600,155 @@ final class Telemetry {
 	}
 
 	/**
-	 * Resolve command path, positional arg count, and synopsis flags by walking
-	 * WP-CLI's command tree without triggering `find_command_to_run_pre` or autocorrect prompts.
+	 * Resolve command path, origin, package, positional arg count, alias usage,
+	 * synopsis flags, and help topic by walking WP-CLI's command tree without side effects.
 	 *
 	 * @param array<int, string> $args Raw positional arguments including command name.
-	 * @return array{command_path: string, positional_arg_count: int, allowed_synopsis_keys: array<int, string>|null}
+	 * @return array{
+	 *     command_path: string,
+	 *     origin: string,
+	 *     package: string|null,
+	 *     is_deprecated: bool,
+	 *     used_alias: bool,
+	 *     found: bool,
+	 *     subcommand: Subcommand|null,
+	 *     positional_arg_count: int,
+	 *     allowed_synopsis_keys: array<int, string>|null,
+	 *     help_topic: string|null,
+	 * }
 	 */
 	private function resolve_command_without_side_effects( array $args ): array {
-		$remaining = array_values( $args );
-		$cmd_path  = [];
-		$synopsis  = '';
+		$remaining  = array_values( $args );
+		$cmd_path   = [];
+		$used_alias = false;
+		$found      = false;
+		$synopsis   = '';
+		$command    = null;
+		$subcmd_obj = null;
 
 		if ( class_exists( 'WP_CLI' ) ) {
 			$command = WP_CLI::get_root_command();
 
 			while ( [] !== $remaining && $command instanceof CompositeCommand && $command->can_have_subcommands() ) {
-				$probe      = $remaining;
-				$subcommand = $command->find_subcommand( $probe );
+				$typed_token = $remaining[0];
+				$probe       = $remaining;
+				$subcommand  = $command->find_subcommand( $probe );
 
 				if ( false === $subcommand ) {
+					$found = false;
 					break;
 				}
 
+				$canonical = $subcommand->get_name();
+				if ( strtolower( $typed_token ) !== strtolower( $canonical ) ) {
+					$used_alias = true;
+				}
+
 				$remaining  = array_values( $probe );
-				$cmd_path[] = $subcommand->get_name();
+				$cmd_path[] = $canonical;
 				$command    = $subcommand;
+				$found      = true;
 			}
 
 			if ( $command instanceof Subcommand ) {
-				$synopsis = (string) $command->get_synopsis();
+				$subcmd_obj = $command;
+				$synopsis   = (string) $command->get_synopsis();
 			}
 		}
 
-		// Fallback if command could not be resolved in the command tree.
 		if ( [] === $cmd_path && [] !== $remaining ) {
 			$cmd_path[] = array_shift( $remaining );
 		}
 
 		$command_path = implode( ' ', $cmd_path );
+		$inspected    = $found && $command instanceof CompositeCommand
+			? CommandInspector::inspect( $command )
+			: [
+				'origin'        => CoreCommands::ORIGIN_CUSTOM,
+				'package'       => null,
+				'is_deprecated' => false,
+			];
+
+		// For `wp help <topic>`, safely inspect the target command topic if it is an official command.
+		$help_topic = null;
+		if ( 'help' === $command_path && [] !== $remaining ) {
+			$help_topic = $this->resolve_safe_help_topic( $remaining );
+		}
 
 		return [
 			'command_path'          => $command_path,
+			'origin'                => $inspected['origin'],
+			'package'               => $inspected['package'],
+			'is_deprecated'         => $inspected['is_deprecated'],
+			'used_alias'            => $used_alias,
+			'found'                 => $found,
+			'subcommand'            => $subcmd_obj,
 			'positional_arg_count'  => count( $remaining ),
 			'allowed_synopsis_keys' => '' !== $synopsis ? self::extract_synopsis_flags( $synopsis ) : null,
+			'help_topic'            => $help_topic,
 		];
+	}
+
+	/**
+	 * Safely resolve a `wp help <cmd>` topic: retains canonical names only for
+	 * bundled/official commands and anonymizes third-party command topics to "custom".
+	 *
+	 * @param array<int, string> $topic_args Tokens following `help`.
+	 * @return string|null
+	 */
+	private function resolve_safe_help_topic( array $topic_args ): ?string {
+		if ( ! class_exists( 'WP_CLI' ) ) {
+			return null;
+		}
+
+		$remaining = array_values( $topic_args );
+		$path      = [];
+		$command   = WP_CLI::get_root_command();
+		$matched   = null;
+
+		while ( [] !== $remaining && $command instanceof CompositeCommand && $command->can_have_subcommands() ) {
+			$probe      = $remaining;
+			$subcommand = $command->find_subcommand( $probe );
+			if ( false === $subcommand ) {
+				break;
+			}
+			$remaining = array_values( $probe );
+			$path[]    = $subcommand->get_name();
+			$command   = $subcommand;
+			$matched   = $subcommand;
+		}
+
+		if ( null === $matched || [] === $path ) {
+			return null;
+		}
+
+		$topic_path = implode( ' ', $path );
+		if ( CoreCommands::is_excluded_command( $topic_path ) ) {
+			return null;
+		}
+
+		$info = CommandInspector::inspect( $matched );
+		if ( CoreCommands::is_official_origin( $info['origin'] ) ) {
+			return $topic_path;
+		}
+
+		return 'custom';
+	}
+
+	/**
+	 * Detect whether WP-CLI autocorrected the initial command tokens.
+	 *
+	 * @param array<int, string> $final_args Command arguments at `before_run_command` or shutdown.
+	 * @param bool               $used_alias Whether a command alias matched.
+	 * @return bool
+	 */
+	private function detect_autocorrect_used( array $final_args, bool $used_alias ): bool {
+		if ( $used_alias || [] === $this->initial_args || [] === $final_args ) {
+			return false;
+		}
+
+		return $this->initial_args[0] !== $final_args[0]
+			|| ( isset( $this->initial_args[1], $final_args[1] ) && $this->initial_args[1] !== $final_args[1] );
 	}
 
 	/**
@@ -489,19 +757,61 @@ final class Telemetry {
 	 * @return string "success" or "error"
 	 */
 	private function determine_outcome(): string {
-		$last_error = error_get_last();
-		if (
-			null !== $last_error
-			&& in_array( $last_error['type'], [ E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR ], true )
-		) {
+		if ( $this->has_fatal_php_error() ) {
 			return 'error';
 		}
 
-		if ( $this->completed_cleanly ) {
-			return 'success';
+		// Local Help_Command::__invoke() calls `exit;` immediately after printing help (before `after_invoke:help`).
+		// When the requested help topic is not found, it returns normally so Runner can call WP_CLI::error().
+		// Remote `--ssh` invocations never execute Help_Command locally, so they use `$this->completed_cleanly`.
+		if ( Event::NAME_COMMAND_EXECUTED === $this->event_name && 'help' === $this->command_path ) {
+			return ( $this->command_invoked && ! $this->completed_cleanly ) ? 'success' : 'error';
 		}
 
-		return 'error';
+		return $this->completed_cleanly ? 'success' : 'error';
+	}
+
+	/**
+	 * Classify the failure into a safe, non-PII category enum.
+	 *
+	 * @param string $outcome Resolved execution outcome.
+	 * @return string
+	 */
+	private function determine_failure_category( string $outcome ): string {
+		if ( 'success' === $outcome ) {
+			return 'none';
+		}
+
+		if ( $this->has_fatal_php_error() ) {
+			return 'php_fatal';
+		}
+
+		if ( ! $this->command_found ) {
+			return 'unknown_command';
+		}
+
+		if ( Event::NAME_COMMAND_EXECUTED === $this->event_name && 'help' === $this->command_path && $this->completed_cleanly ) {
+			return 'unknown_command';
+		}
+
+		if ( ! $this->command_invoked ) {
+			// Command existed in the tree, but halted before invocation (typically argument validation).
+			return 'invalid_args';
+		}
+
+		return 'command_error';
+	}
+
+	/**
+	 * Check whether PHP terminated due to a fatal error.
+	 *
+	 * @return bool
+	 */
+	private function has_fatal_php_error(): bool {
+		$last_error = error_get_last();
+
+		return null !== $last_error
+			&& in_array( $last_error['type'], [ E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR ], true );
 	}
 
 	/**

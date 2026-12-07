@@ -366,26 +366,28 @@ final class OtlpTransport implements TransportInterface {
 		$env = $event->environment;
 
 		$raw = [
-			'service.name'            => 'wp-cli',
-			'service.version'         => $env['wp_cli_version'],
-			'service.instance.id'     => $event->client_id,
-			'telemetry.sdk.name'      => 'wp-cli-telemetry',
-			'telemetry.sdk.language'  => 'php',
-			'telemetry.sdk.version'   => $env['telemetry_version'],
-			'process.runtime.name'    => 'php',
-			'process.runtime.version' => $env['php_version'],
-			'os.type'                 => strtolower( $env['os'] ),
-			'host.arch'               => $env['os_arch'],
-			'wp_cli.install_type'     => $env['wp_cli_install_type'],
-			'wp_cli.shell'            => $env['shell'],
-			'wp_cli.is_interactive'   => $env['is_interactive'],
-			'wp_cli.ci.enabled'       => $env['is_ci'],
-			'wp_cli.ci.provider'      => $env['ci_provider'],
-			'wp_cli.container'        => $env['is_container'],
-			'wp_cli.dev_environment'  => $env['dev_environment'],
-			'php.minor_version'       => $env['php_minor_version'],
-			'php.sapi'                => $env['php_sapi'],
-			'php.memory_limit'        => $env['php_memory_limit'],
+			'service.name'                    => 'wp-cli',
+			'service.version'                 => $env['wp_cli_version'],
+			'service.instance.id'             => $event->client_id,
+			'telemetry.sdk.name'              => 'wp-cli-telemetry',
+			'telemetry.sdk.language'          => 'php',
+			'telemetry.sdk.version'           => $env['telemetry_version'],
+			'process.runtime.name'            => 'php',
+			'process.runtime.version'         => $env['php_version'],
+			'os.type'                         => strtolower( $env['os'] ),
+			'host.arch'                       => $env['os_arch'],
+			'wp_cli.install_type'             => $env['wp_cli_install_type'],
+			'wp_cli.shell'                    => $env['shell'],
+			'wp_cli.is_interactive'           => $env['is_interactive'],
+			'wp_cli.ci.enabled'               => $env['is_ci'],
+			'wp_cli.ci.provider'              => $env['ci_provider'],
+			'wp_cli.container'                => $env['is_container'],
+			'wp_cli.dev_environment'          => $env['dev_environment'],
+			'wp_cli.packages.installed_count' => $env['installed_packages_count'],
+			'wp_cli.packages.official'        => $env['official_packages'],
+			'php.minor_version'               => $env['php_minor_version'],
+			'php.sapi'                        => $env['php_sapi'],
+			'php.memory_limit'                => $env['php_memory_limit'],
 		];
 
 		return $this->encode_attributes( $raw );
@@ -408,12 +410,20 @@ final class OtlpTransport implements TransportInterface {
 			'wp_cli.event.name'                => $event->event_name,
 			'wp_cli.command.name'              => $cmd['name'],
 			'wp_cli.command.root'              => $cmd['root'],
-			'wp_cli.command.type'              => $cmd['type'],
+			'wp_cli.command.origin'            => $cmd['origin'],
 			'wp_cli.command.positional_args'   => $cmd['positional_arg_count'],
 			'wp_cli.command.flags'             => $cmd['flags'],
 			'wp_cli.command.global_flags'      => $cmd['global_flags'],
 			'wp_cli.command.duration_ms'       => $cmd['duration_ms'],
+			'wp_cli.command.peak_memory_mb'    => $cmd['peak_memory_mb'],
 			'wp_cli.command.outcome'           => $cmd['outcome'],
+			'wp_cli.command.failure_category'  => $cmd['failure_category'],
+			'wp_cli.command.is_deprecated'     => $cmd['is_deprecated'],
+			'wp_cli.command.deprecated_flags'  => $cmd['deprecated_flags'],
+			'wp_cli.command.used_alias'        => $cmd['used_alias'],
+			'wp_cli.command.autocorrect_used'  => $cmd['autocorrect_used'],
+			'wp_cli.command.has_stdin'         => $cmd['has_stdin'],
+			'wp_cli.command.is_prompted'       => $cmd['is_prompted'],
 			'wp_cli.config.has_global_config'  => $cfg['has_global_config'],
 			'wp_cli.config.has_project_config' => $cfg['has_project_config'],
 			'wp_cli.config.has_system_config'  => $cfg['has_system_config'],
@@ -433,8 +443,16 @@ final class OtlpTransport implements TransportInterface {
 			'wordpress.loaded'                 => $wp['loaded'],
 		];
 
+		if ( null !== $cmd['package'] ) {
+			$raw['wp_cli.command.package'] = $cmd['package'];
+		}
+
 		if ( null !== $cmd['output_format'] ) {
 			$raw['wp_cli.command.output_format'] = $cmd['output_format'];
+		}
+
+		if ( null !== $cmd['help_topic'] ) {
+			$raw['wp_cli.command.help_topic'] = $cmd['help_topic'];
 		}
 
 		if ( null !== $cmd['remote_scheme'] ) {
@@ -459,6 +477,14 @@ final class OtlpTransport implements TransportInterface {
 
 		if ( null !== $wp['locale'] ) {
 			$raw['wordpress.locale'] = $wp['locale'];
+		}
+
+		if ( null !== $wp['active_plugins_bucket'] ) {
+			$raw['wordpress.active_plugins_bucket'] = $wp['active_plugins_bucket'];
+		}
+
+		if ( null !== $wp['site_count_bucket'] ) {
+			$raw['wordpress.site_count_bucket'] = $wp['site_count_bucket'];
 		}
 
 		return $this->encode_attributes( $raw );

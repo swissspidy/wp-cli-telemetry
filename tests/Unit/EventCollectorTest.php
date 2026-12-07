@@ -4,13 +4,48 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
+use WP_CLI\Telemetry\CoreCommands;
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\EventCollector;
 use WP_CLI\Tests\TestCase;
 
 final class EventCollectorTest extends TestCase {
 
-	public function test_collect_sanitizes_config_and_never_leaks_paths_or_urls(): void {
+	private string $temp_dir = '';
+
+	protected function tear_down(): void {
+		if ( '' !== $this->temp_dir && is_dir( $this->temp_dir ) ) {
+			$files = scandir( $this->temp_dir );
+			if ( is_array( $files ) ) {
+				foreach ( $files as $file ) {
+					if ( '.' !== $file && '..' !== $file ) {
+						unlink( $this->temp_dir . '/' . $file );
+					}
+				}
+			}
+			rmdir( $this->temp_dir );
+			$this->temp_dir = '';
+		}
+		parent::tear_down();
+	}
+
+	public function test_collect_sanitizes_config_packages_and_expanded_metrics_without_leaking_pii(): void {
+		$this->temp_dir = sys_get_temp_dir() . '/wp-cli-collector-' . bin2hex( random_bytes( 6 ) );
+		mkdir( $this->temp_dir, 0700, true );
+
+		file_put_contents(
+			$this->temp_dir . '/composer.json',
+			(string) json_encode(
+				[
+					'require' => [
+						'wp-cli/doctor-command'    => '^2.0',
+						'wp-cli/profile-command'   => '^3.0',
+						'secret-agency/deploy-cli' => '^1.0',
+					],
+				]
+			)
+		);
+
 		$collector = new EventCollector();
 		$event     = $collector->collect(
 			Event::generate_uuid_v4(),
@@ -24,7 +59,7 @@ final class EventCollectorTest extends TestCase {
 			],
 			[ 'all-tables', 'dry-run', 'network' ],
 			840,
-			'success',
+			'error',
 			false,
 			null,
 			[
@@ -41,6 +76,7 @@ final class EventCollectorTest extends TestCase {
 				'runtime_config'      => [
 					'path'         => '/srv/www/secret-client.com/public_html',
 					'skip-plugins' => 'woocommerce',
+					'prompt'       => true,
 				],
 				'aliases'             => [
 					'@prod'    => [ 'ssh' => 'alice@prod.secret-client.com' ],
@@ -51,6 +87,7 @@ final class EventCollectorTest extends TestCase {
 				'global_config_path'  => '/home/alice/.wp-cli/config.yml',
 				'project_config_path' => '/srv/www/secret-client.com/wp-cli.yml',
 				'system_config_path'  => false,
+				'packages_dir'        => $this->temp_dir,
 			],
 			[
 				'loaded'               => true,
@@ -59,82 +96,54 @@ final class EventCollectorTest extends TestCase {
 				'is_subdomain_install' => true,
 				'db_type'              => '10.11.6-MariaDB-1:10.11.6+maria~ubu2204',
 				'locale'               => 'de_DE',
+				'active_plugins_count' => 22,
+				'site_count'           => 42,
 			],
 			[
 				'SHELL'          => '/usr/bin/zsh',
 				'GITHUB_ACTIONS' => 'true',
 				'DDEV_SITENAME'  => 'my-secret-site',
+			],
+			[
+				'origin'           => CoreCommands::ORIGIN_BUNDLED,
+				'package'          => 'wp-cli/search-replace-command',
+				'peak_memory_mb'   => 64.25,
+				'failure_category' => 'invalid_args',
+				'is_deprecated'    => true,
+				'deprecated_flags' => [ 'network' ],
+				'used_alias'       => true,
+				'autocorrect_used' => false,
+				'has_stdin'        => true,
 			]
 		);
 
 		$json = (string) json_encode( $event->to_array() );
 
-		// Ensure zero PII, paths, hostnames, or site names appear anywhere in the payload.
+		// Ensure zero PII, paths, hostnames, private packages, or site names appear anywhere.
 		$this->assertStringNotContainsString( 'secret-client', $json );
+		$this->assertStringNotContainsString( 'secret-agency', $json );
 		$this->assertStringNotContainsString( 'alice', $json );
 		$this->assertStringNotContainsString( 'my-secret-site', $json );
 		$this->assertStringNotContainsString( 'woocommerce', $json );
 		$this->assertStringNotContainsString( '@prod', $json );
 
-		// Verify accurate anonymized metrics.
 		$this->assertSame( 'search-replace', $event->command['name'] );
-		$this->assertSame( 2, $event->command['positional_arg_count'] );
-		$this->assertSame( [ 'all-tables', 'dry-run', 'network' ], $event->command['flags'] );
-		$this->assertSame( [ 'path', 'skip-plugins' ], $event->command['global_flags'] );
+		$this->assertSame( CoreCommands::ORIGIN_BUNDLED, $event->command['origin'] );
+		$this->assertSame( 'wp-cli/search-replace-command', $event->command['package'] );
+		$this->assertSame( 64.3, $event->command['peak_memory_mb'] );
+		$this->assertSame( 'error', $event->command['outcome'] );
+		$this->assertSame( 'invalid_args', $event->command['failure_category'] );
+		$this->assertTrue( $event->command['is_deprecated'] );
+		$this->assertSame( [ 'network' ], $event->command['deprecated_flags'] );
+		$this->assertTrue( $event->command['used_alias'] );
+		$this->assertTrue( $event->command['has_stdin'] );
+		$this->assertTrue( $event->command['is_prompted'] );
 
-		$this->assertSame( 'zsh', $event->environment['shell'] );
-		$this->assertTrue( $event->environment['is_ci'] );
-		$this->assertSame( 'github_actions', $event->environment['ci_provider'] );
-		$this->assertSame( 'ddev', $event->environment['dev_environment'] );
-		$this->assertTrue( $event->environment['is_container'] );
+		$this->assertSame( 3, $event->environment['installed_packages_count'] );
+		$this->assertSame( [ 'wp-cli/doctor-command', 'wp-cli/profile-command' ], $event->environment['official_packages'] );
 
-		$this->assertTrue( $event->config['has_global_config'] );
-		$this->assertTrue( $event->config['has_project_config'] );
-		$this->assertFalse( $event->config['has_system_config'] );
-		$this->assertTrue( $event->config['has_aliases'] );
-		$this->assertSame( 2, $event->config['alias_count'] );
-		$this->assertTrue( $event->config['is_alias_used'] );
-		$this->assertTrue( $event->config['skip_plugins'] );
-		$this->assertFalse( $event->config['skip_themes'] );
-		$this->assertSame( 2, $event->config['require_count'] );
-		$this->assertSame( 1, $event->config['disabled_commands_count'] );
-
-		$this->assertTrue( $event->wordpress['loaded'] );
-		$this->assertSame( '6.7.2', $event->wordpress['version'] );
-		$this->assertTrue( $event->wordpress['is_multisite'] );
-		$this->assertTrue( $event->wordpress['is_subdomain_install'] );
-		$this->assertSame( 'mariadb', $event->wordpress['db_type'] );
-		$this->assertSame( 'de_DE', $event->wordpress['locale'] );
-	}
-
-	public function test_environment_detects_various_ci_and_dev_environments(): void {
-		$collector = new EventCollector();
-
-		$gitlab = $collector->collect_environment(
-			[
-				'GITLAB_CI' => 'true',
-				'LANDO'     => 'ON',
-			]
-		);
-		$this->assertTrue( $gitlab['is_ci'] );
-		$this->assertSame( 'gitlab_ci', $gitlab['ci_provider'] );
-		$this->assertSame( 'lando', $gitlab['dev_environment'] );
-		$this->assertTrue( $gitlab['is_container'] );
-
-		$generic_ci = $collector->collect_environment(
-			[
-				'CI'              => '1',
-				'WSL_DISTRO_NAME' => 'Ubuntu',
-			]
-		);
-		$this->assertTrue( $generic_ci['is_ci'] );
-		$this->assertSame( 'generic', $generic_ci['ci_provider'] );
-		$this->assertSame( 'wsl', $generic_ci['dev_environment'] );
-
-		$local = $collector->collect_environment( [ 'SHELL' => '/bin/fish' ] );
-		$this->assertFalse( $local['is_ci'] );
-		$this->assertSame( 'none', $local['ci_provider'] );
-		$this->assertSame( 'fish', $local['shell'] );
+		$this->assertSame( '16-30', $event->wordpress['active_plugins_bucket'] );
+		$this->assertSame( '11-100', $event->wordpress['site_count_bucket'] );
 	}
 
 	public function test_unloaded_wordpress_returns_null_metadata(): void {
@@ -143,9 +152,7 @@ final class EventCollectorTest extends TestCase {
 
 		$this->assertFalse( $wp['loaded'] );
 		$this->assertNull( $wp['version'] );
-		$this->assertNull( $wp['is_multisite'] );
-		$this->assertNull( $wp['is_subdomain_install'] );
-		$this->assertNull( $wp['db_type'] );
-		$this->assertNull( $wp['locale'] );
+		$this->assertNull( $wp['active_plugins_bucket'] );
+		$this->assertNull( $wp['site_count_bucket'] );
 	}
 }

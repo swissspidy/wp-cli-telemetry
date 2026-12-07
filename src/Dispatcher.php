@@ -19,6 +19,25 @@ use WP_CLI\Telemetry\Transport\TransportResult;
  */
 final class Dispatcher {
 
+	public const STATUS_SENT       = 'sent';
+	public const STATUS_QUEUED     = 'queued';
+	public const STATUS_FILE       = 'file';
+	public const STATUS_LOCAL_ONLY = 'local_only';
+	public const STATUS_FAILED     = 'failed';
+
+	/**
+	 * Valid per-event delivery status values.
+	 *
+	 * @var array<int, string>
+	 */
+	public const DELIVERY_STATUSES = [
+		self::STATUS_SENT,
+		self::STATUS_QUEUED,
+		self::STATUS_FILE,
+		self::STATUS_LOCAL_ONLY,
+		self::STATUS_FAILED,
+	];
+
 	/**
 	 * Constructor.
 	 *
@@ -37,60 +56,97 @@ final class Dispatcher {
 	/**
 	 * Dispatch a single event according to the configured delivery mode.
 	 *
-	 * Never throws; any failure is silently swallowed so WP-CLI execution is unaffected.
+	 * Never throws for built-in transports; returns a per-event delivery status:
+	 * - `sent`: confirmed delivered in-process (sync/override/fallback flush).
+	 * - `queued`: accepted into the local queue for background/deferred delivery.
+	 * - `file`: written locally via the `file` transport.
+	 * - `local_only`: skipped because telemetry is disabled or no remote/file transport is active.
+	 * - `failed`: delivery or queue write failed.
 	 *
 	 * @param Event  $event  Telemetry event to send.
 	 * @param Config $config Active telemetry configuration.
-	 * @return void
+	 * @return string One of `Dispatcher::STATUS_*`.
 	 */
-	public function dispatch( Event $event, Config $config ): void {
-		if ( ! $config->enabled || ! $config->is_transport_configured() ) {
-			return;
+	public function dispatch( Event $event, Config $config ): string {
+		if ( ! $config->enabled || Config::TRANSPORT_NULL === $config->transport ) {
+			return self::STATUS_LOCAL_ONLY;
 		}
 
-		if ( Config::TRANSPORT_NULL === $config->transport ) {
-			return;
+		// Programmatic transport overrides cannot be reconstructed by the detached worker process,
+		// so send directly in-process without placing events into the shared built-in queue.
+		if ( null !== $this->transport ) {
+			return $this->transport->send( [ $event ] )->success
+				? self::STATUS_SENT
+				: self::STATUS_FAILED;
+		}
+
+		if ( ! $config->is_transport_configured() ) {
+			return self::STATUS_LOCAL_ONLY;
 		}
 
 		// File transport is local disk I/O only — no need to queue and spawn a worker.
-		if ( Config::TRANSPORT_FILE === $config->transport && null === $this->transport ) {
-			$this->resolve_transport( $config )->send( [ $event ] );
-			return;
+		if ( Config::TRANSPORT_FILE === $config->transport ) {
+			return $this->resolve_transport( $config )->send( [ $event ] )->success
+				? self::STATUS_FILE
+				: self::STATUS_FAILED;
 		}
 
 		if ( Config::MODE_SYNC === $config->mode ) {
-			$this->storage->enqueue( $event );
-			$this->flush_now( $config );
-			return;
+			if ( ! $this->storage->enqueue( $event ) ) {
+				return self::STATUS_FAILED;
+			}
+
+			$result = $this->flush_now( $config );
+			if ( ! $result->success ) {
+				return self::STATUS_FAILED;
+			}
+
+			return $result->sent_count > 0 ? self::STATUS_SENT : self::STATUS_QUEUED;
 		}
 
 		// Async mode: append to queue and trigger a detached background flush if due.
 		if ( ! $this->storage->enqueue( $event ) ) {
-			return;
+			return self::STATUS_FAILED;
 		}
 
 		if ( ! $this->should_spawn_worker( $config ) ) {
-			return;
+			return self::STATUS_QUEUED;
 		}
 
 		if ( ! $this->spawn_background_worker( $config ) ) {
 			// Graceful fallback when proc_open is disabled.
-			$this->flush_now( $config );
+			$result = $this->flush_now( $config );
+			if ( ! $result->success ) {
+				return self::STATUS_FAILED;
+			}
+
+			return $result->sent_count > 0 ? self::STATUS_SENT : self::STATUS_QUEUED;
 		}
+
+		return self::STATUS_QUEUED;
 	}
 
 	/**
 	 * Synchronously drain and deliver all queued events under an exclusive flush lock.
 	 *
-	 * Undelivered events are safely re-queued for a future retry.
+	 * The shared queue only holds events intended for the built-in configured transport,
+	 * so constructor-level custom transport overrides are never used to drain it unless
+	 * explicitly passed via the `$transport` parameter. Undelivered events are safely
+	 * re-queued for a future retry.
 	 *
 	 * @param Config                  $config    Active telemetry configuration.
-	 * @param TransportInterface|null $transport Optional transport override.
+	 * @param TransportInterface|null $transport Optional explicit per-call transport override.
 	 * @return TransportResult
 	 */
 	public function flush_now( Config $config, ?TransportInterface $transport = null ): TransportResult {
-		if ( ! $config->is_transport_configured() ) {
-			return new TransportResult( false, 0, 0, '', 'Telemetry transport is not configured.' );
+		if ( null === $transport ) {
+			if ( Config::TRANSPORT_NULL === $config->transport ) {
+				return new TransportResult( false, 0, 0, '', 'Telemetry transport is set to "null" (local-only).' );
+			}
+
+			if ( ! $config->is_transport_configured() ) {
+				return new TransportResult( false, 0, 0, '', 'Telemetry transport is not configured.' );
+			}
 		}
 
 		$lock = $this->storage->acquire_flush_lock();
@@ -104,8 +160,14 @@ final class Dispatcher {
 				return new TransportResult( true, 0 );
 			}
 
-			$active_transport = $transport ?? $this->resolve_transport( $config );
-			$result           = $active_transport->send( $events );
+			$active_transport = $transport ?? TransportFactory::create( $config );
+
+			try {
+				$result = $active_transport->send( $events );
+			} catch ( \Throwable $e ) {
+				$this->storage->requeue( $events );
+				throw $e;
+			}
 
 			if ( $result->success ) {
 				$this->storage->record_flush_time();
@@ -123,11 +185,13 @@ final class Dispatcher {
 	/**
 	 * Resolve the active transport instance.
 	 *
+	 * Explicit `null` (local-only) transport takes precedence over programmatic overrides.
+	 *
 	 * @param Config $config Telemetry configuration.
 	 * @return TransportInterface
 	 */
 	public function resolve_transport( Config $config ): TransportInterface {
-		if ( null !== $this->transport ) {
+		if ( null !== $this->transport && Config::TRANSPORT_NULL !== $config->transport ) {
 			return $this->transport;
 		}
 

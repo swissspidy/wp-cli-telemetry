@@ -25,34 +25,43 @@ final class PrivacySanitizer {
 	private const MAX_FLAG_COUNT = 30;
 
 	/**
-	 * Sanitize a resolved command path.
+	 * Sanitize a resolved command path given its classified origin.
 	 *
-	 * Custom (non-core) commands are replaced with "custom" unless the user
+	 * Custom (non-official) commands are replaced with "custom" unless the user
 	 * explicitly opted into `include_custom_commands`.
 	 *
-	 * @param string $command_path            Canonical command path.
-	 * @param bool   $include_custom_commands Whether to retain custom command names.
-	 * @return array{name: string, root: string, type: string}
+	 * @param string      $command_path            Canonical command path.
+	 * @param string|null $origin                  Origin (`bundled`, `official_package`, `custom`), or null for fallback.
+	 * @param bool        $include_custom_commands Whether to retain custom command names.
+	 * @return array{name: string, root: string, origin: string}
 	 */
-	public static function sanitize_command( string $command_path, bool $include_custom_commands = false ): array {
+	public static function sanitize_command(
+		string $command_path,
+		?string $origin = null,
+		bool $include_custom_commands = false
+	): array {
 		$normalized = strtolower( trim( (string) preg_replace( '/\s+/', ' ', $command_path ) ) );
 
 		if ( '' === $normalized ) {
 			return [
-				'name' => 'unknown',
-				'root' => 'unknown',
-				'type' => 'custom',
+				'name'   => 'unknown',
+				'root'   => 'unknown',
+				'origin' => CoreCommands::ORIGIN_CUSTOM,
 			];
 		}
 
-		$is_core = CoreCommands::is_core_command( $normalized );
-		$root    = CoreCommands::extract_root_command( $normalized );
+		$resolved_origin = $origin ?? CoreCommands::fallback_origin( $normalized );
+		if ( ! in_array( $resolved_origin, [ CoreCommands::ORIGIN_BUNDLED, CoreCommands::ORIGIN_OFFICIAL_PACKAGE, CoreCommands::ORIGIN_CUSTOM ], true ) ) {
+			$resolved_origin = CoreCommands::ORIGIN_CUSTOM;
+		}
 
-		if ( $is_core ) {
+		$root = CoreCommands::extract_root_command( $normalized );
+
+		if ( CoreCommands::is_official_origin( $resolved_origin ) ) {
 			return [
-				'name' => self::clean_command_tokens( $normalized ),
-				'root' => self::clean_command_tokens( $root ),
-				'type' => 'core',
+				'name'   => self::clean_command_tokens( $normalized ),
+				'root'   => self::clean_command_tokens( $root ),
+				'origin' => $resolved_origin,
 			];
 		}
 
@@ -61,38 +70,52 @@ final class PrivacySanitizer {
 			$clean_root = self::clean_command_tokens( $root );
 
 			return [
-				'name' => '' !== $clean_name ? $clean_name : 'custom',
-				'root' => '' !== $clean_root ? $clean_root : 'custom',
-				'type' => 'custom',
+				'name'   => '' !== $clean_name ? $clean_name : 'custom',
+				'root'   => '' !== $clean_root ? $clean_root : 'custom',
+				'origin' => CoreCommands::ORIGIN_CUSTOM,
 			];
 		}
 
 		return [
-			'name' => 'custom',
-			'root' => 'custom',
-			'type' => 'custom',
+			'name'   => 'custom',
+			'root'   => 'custom',
+			'origin' => CoreCommands::ORIGIN_CUSTOM,
 		];
+	}
+
+	/**
+	 * Sanitize an official `wp-cli/*` Composer package name (returns null for any non-wp-cli package).
+	 *
+	 * @param string|null $package Raw Composer package name.
+	 * @return string|null
+	 */
+	public static function sanitize_official_package_name( ?string $package ): ?string {
+		if ( null === $package ) {
+			return null;
+		}
+
+		$lower = strtolower( trim( $package ) );
+		if ( 1 === preg_match( '#^wp-cli/[a-z0-9][a-z0-9_-]{0,60}$#', $lower ) ) {
+			return $lower;
+		}
+
+		return null;
 	}
 
 	/**
 	 * Sanitize associative argument (flag) names, discarding all values.
 	 *
-	 * When an explicit allowlist of synopsis flags is provided (and the command does not
-	 * accept arbitrary generic `--<field>=<value>` flags), unknown flags are omitted so
-	 * mistyped credentials or arbitrary keys are never transmitted.
-	 *
 	 * @param array<string, mixed>    $assoc_args            Associative arguments passed to the command.
 	 * @param array<int, string>|null $allowed_synopsis_keys Known flag names from command synopsis, or null when generic/unknown.
-	 * @param bool                    $is_core_command       Whether the command is a core WP-CLI command.
+	 * @param bool                    $retain_flags          Whether command flag names should be retained (true for official or opted-in custom commands).
 	 * @return array<int, string> Sorted, deduplicated list of safe flag names.
 	 */
 	public static function sanitize_flag_names(
 		array $assoc_args,
 		?array $allowed_synopsis_keys = null,
-		bool $is_core_command = true
+		bool $retain_flags = true
 	): array {
-		// Never leak custom command flag names if the command itself is anonymized.
-		if ( ! $is_core_command && null === $allowed_synopsis_keys ) {
+		if ( ! $retain_flags && null === $allowed_synopsis_keys ) {
 			return [];
 		}
 
@@ -104,12 +127,10 @@ final class PrivacySanitizer {
 				continue;
 			}
 
-			// Allow only simple alphanumeric, dash, and underscore identifiers.
 			if ( 1 !== preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/', $key ) ) {
 				continue;
 			}
 
-			// Never allow global flags in the command-specific flags list; they are tracked separately.
 			if ( in_array( $key, CoreCommands::GLOBAL_FLAGS, true ) ) {
 				continue;
 			}
@@ -191,6 +212,18 @@ final class PrivacySanitizer {
 	}
 
 	/**
+	 * Sanitize a failure category against the allowlist.
+	 *
+	 * @param string $category Candidate failure category.
+	 * @return string
+	 */
+	public static function sanitize_failure_category( string $category ): string {
+		$lower = strtolower( trim( $category ) );
+
+		return in_array( $lower, CoreCommands::FAILURE_CATEGORIES, true ) ? $lower : 'command_error';
+	}
+
+	/**
 	 * Sanitize a remote SSH/Docker scheme (never returns hostnames, users, or paths).
 	 *
 	 * @param string|null $ssh_config Raw `--ssh` configuration string.
@@ -211,6 +244,52 @@ final class PrivacySanitizer {
 		}
 
 		return 'ssh';
+	}
+
+	/**
+	 * Bucket active plugin count into a coarse non-identifying range.
+	 *
+	 * @param int $count Number of active plugins.
+	 * @return string
+	 */
+	public static function bucket_active_plugins( int $count ): string {
+		if ( $count <= 0 ) {
+			return '0';
+		}
+		if ( $count <= 5 ) {
+			return '1-5';
+		}
+		if ( $count <= 15 ) {
+			return '6-15';
+		}
+		if ( $count <= 30 ) {
+			return '16-30';
+		}
+		if ( $count <= 50 ) {
+			return '31-50';
+		}
+
+		return '50+';
+	}
+
+	/**
+	 * Bucket multisite network site count into a coarse non-identifying range.
+	 *
+	 * @param int $count Number of sites in network.
+	 * @return string
+	 */
+	public static function bucket_site_count( int $count ): string {
+		if ( $count <= 1 ) {
+			return '1';
+		}
+		if ( $count <= 10 ) {
+			return '2-10';
+		}
+		if ( $count <= 100 ) {
+			return '11-100';
+		}
+
+		return '100+';
 	}
 
 	/**

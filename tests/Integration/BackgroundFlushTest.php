@@ -188,9 +188,27 @@ final class BackgroundFlushTest extends TestCase {
 		$this->assertIsArray( $recorded['command'] );
 		$this->assertIsArray( $recorded['wordpress'] );
 		$this->assertSame( 'cli version', $recorded['command']['name'] );
-		$this->assertSame( 'core', $recorded['command']['type'] );
+		$this->assertSame( 'bundled', $recorded['command']['origin'] );
 		$this->assertSame( 'success', $recorded['command']['outcome'] );
 		$this->assertFalse( $recorded['wordpress']['loaded'] );
+
+		// 3b. Verify `wp telemetry stats --format=json` and `wp telemetry log --format=json` reflect the run.
+		$stats_result = $this->run_wp( $wp_bin, $entrypoint, [ 'telemetry', 'stats', '--format=json' ], $env );
+		$this->assertSame( 0, $stats_result['exit_code'], $stats_result['stderr'] );
+		$stats = json_decode( $stats_result['stdout'], true );
+		$this->assertIsArray( $stats );
+		$this->assertSame( 1, $stats['total_runs'] );
+		$this->assertIsArray( $stats['delivery'] );
+		$this->assertSame( 1, $stats['delivery']['file'] );
+		$this->assertSame( 0, $stats['delivery']['sent'] );
+
+		$log_result = $this->run_wp( $wp_bin, $entrypoint, [ 'telemetry', 'log', '--format=json' ], $env );
+		$this->assertSame( 0, $log_result['exit_code'], $log_result['stderr'] );
+		$log_entries = json_decode( $log_result['stdout'], true );
+		$this->assertIsArray( $log_entries );
+		$this->assertCount( 1, $log_entries );
+		$this->assertIsArray( $log_entries[0] );
+		$this->assertSame( 'file', $log_entries[0]['delivery_status'] );
 
 		// 4. Disable telemetry via `wp telemetry disable` and ensure subsequent commands are NOT recorded.
 		$disable_result = $this->run_wp( $wp_bin, $entrypoint, [ 'telemetry', 'disable' ], $env );

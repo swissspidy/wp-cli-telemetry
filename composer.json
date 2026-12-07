@@ -22,13 +22,14 @@
   "require": {
     "php": ">=8.0",
     "ext-json": "*",
-    "wp-cli/wp-cli": "^2.5 || ^3.0"
+    "wp-cli/wp-cli": "^3.0"
   },
   "require-dev": {
     "wp-cli/wp-cli-tests": "^5"
   },
   "suggest": {
-    "ext-curl": "Recommended for fast, reliable HTTP telemetry delivery (falls back to PHP streams if unavailable)."
+    "ext-curl": "Recommended for fast, reliable HTTP telemetry delivery (falls back to PHP streams if unavailable).",
+    "ext-pdo_sqlite": "Recommended for fast local usage stats and audit logs (falls back to JSONL if unavailable)."
   },
   "config": {
     "process-timeout": 7200,
@@ -43,6 +44,8 @@
     "commands": [
       "telemetry",
       "telemetry status",
+      "telemetry stats",
+      "telemetry log",
       "telemetry enable",
       "telemetry disable",
       "telemetry preview",
