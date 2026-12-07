@@ -234,3 +234,53 @@ Feature: Manage and record anonymous WP-CLI telemetry
       """
       super_secret_value_12345
       """
+
+  Scenario: Support explicit opt-in mode, local-only enablement, and OTEL_RESOURCE_ATTRIBUTES
+    Given an empty directory
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/optin-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 OTEL_RESOURCE_ATTRIBUTES="deployment.environment=staging,cloud.provider=acme-host" wp telemetry status`
+    Then STDOUT should be a table containing rows:
+      | setting             | value                                                     |
+      | enabled             | no                                                        |
+      | require_opt_in      | yes                                                       |
+      | resource_attributes | deployment.environment=staging, cloud.provider=acme-host |
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/optin-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 WP_CLI_TELEMETRY_TRANSPORT=file WP_CLI_TELEMETRY_ENDPOINT={RUN_DIR}/blocked-before-optin.jsonl WP_CLI_TELEMETRY_MODE=sync wp cli version`
+    Then the blocked-before-optin.jsonl file should not exist
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/optin-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry enable --local-only`
+    Then STDOUT should contain:
+      """
+      Success: Anonymous WP-CLI telemetry is enabled in local-only mode
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/optin-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry status`
+    Then STDOUT should be a table containing rows:
+      | setting   | value |
+      | enabled   | yes   |
+      | transport | null  |
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/optin-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry enable --endpoint=https://otlp.example.com`
+    Then STDOUT should contain:
+      """
+      Success: Anonymous WP-CLI telemetry is enabled.
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/optin-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 OTEL_RESOURCE_ATTRIBUTES="deployment.environment=production,cloud.provider=acme-host" wp telemetry status`
+    Then STDOUT should be a table containing rows:
+      | setting   | value                    |
+      | enabled   | yes                      |
+      | status    | Active                   |
+      | transport | otlp                     |
+      | endpoint  | https://otlp.example.com |
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/optin-state OTEL_RESOURCE_ATTRIBUTES="deployment.environment=production,cloud.provider=acme-host" wp telemetry preview --command="cli version" --wire`
+    Then STDOUT should contain:
+      """
+      "deployment.environment"
+      """
+    And STDOUT should contain:
+      """
+      "acme-host"
+      """
+

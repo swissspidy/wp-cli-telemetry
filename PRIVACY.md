@@ -4,16 +4,16 @@
 
 ## Opt-in & Opt-out Controls
 
-- **Opt-in by installation:** Telemetry only runs if you explicitly install this package (e.g. via `wp package install`). Uninstalling the package completely removes all telemetry code.
-- **Local-only by default without an endpoint:** Until an OTLP endpoint is configured, no network requests are sent—events are recorded only in your local rolling history store (`~/.wp-cli/telemetry/history.sqlite` or `history.jsonl`, mode `0600`) so you can inspect `wp telemetry stats` and `wp telemetry log`.
+- **Opt-in by installation (or explicit `require_opt_in`):** Telemetry only runs if you install this package (e.g. via `wp package install`). When pre-installed by a hosting provider with `require_opt_in: true` (`WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1`), nothing is collected or sent until you explicitly run `wp telemetry enable` (or set `WP_CLI_TELEMETRY_ENABLED=1`). Uninstalling the package completely removes all telemetry code.
+- **Local-only mode:** Until an OTLP endpoint is configured—or whenever you run `wp telemetry enable --local-only` or set `WP_CLI_TELEMETRY_TRANSPORT=null`—no network requests are sent; events are recorded only in your local rolling history store (`~/.wp-cli/telemetry/history.sqlite` or `history.jsonl`, mode `0600`) so you can inspect `wp telemetry stats` and `wp telemetry log`.
 - **Standard environment opt-outs:** Setting `DO_NOT_TRACK=1` (per [donottrack.sh](https://donottrack.sh/)) or `WP_CLI_TELEMETRY_DISABLED=1` immediately disables upstream export, local recording, and manual `wp telemetry flush` / `wp telemetry test` sends.
 - **Per-project or global opt-out:** Set `telemetry: { enabled: false }` in `wp-cli.yml` or `~/.wp-cli/config.yml`, or run `wp telemetry disable`.
-- **Full transparency:** Run `wp telemetry preview --wire` to inspect the exact OTLP/HTTP JSON payload before sending anything, or `wp telemetry log` to audit recent anonymized events stored locally.
+- **Full transparency:** Run `wp telemetry preview --wire` to inspect the exact OTLP/HTTP JSON payload (including any configured `OTEL_RESOURCE_ATTRIBUTES`) before sending anything, or `wp telemetry log` to audit recent anonymized events stored locally.
 - **Anonymous identifier rotation:** Run `wp telemetry reset-id` to generate a new random UUIDv4 client ID at any time.
 
 ## What Is Collected
 
-Every event uses schema version `1` and contains only the following technical, non-identifying fields:
+Every event uses schema version `1` and contains only the following technical, non-identifying fields (plus optional operator-configured OpenTelemetry resource attributes from `OTEL_RESOURCE_ATTRIBUTES` / `telemetry.resource_attributes`, which are filtered to drop sensitive key names like `token`, `secret`, `key`, `password`, or `email`, stripped of control characters, capped in length/count, and prevented from overwriting built-in SDK attributes):
 
 ### Event Envelope
 - `event_id`: Random UUIDv4 unique to the event.

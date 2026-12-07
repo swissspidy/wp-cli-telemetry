@@ -149,6 +149,39 @@ final class TransportTest extends TestCase {
 		);
 	}
 
+	public function test_otlp_includes_custom_resource_attributes_without_overriding_sdk_identity(): void {
+		$http      = new FakeHttpClient();
+		$transport = new OtlpTransport(
+			$http,
+			'https://otlp.example.com',
+			OtlpTransport::SIGNAL_TRACES,
+			[],
+			'',
+			2.0,
+			false,
+			[
+				'deployment.environment' => 'production',
+				'cloud.provider'         => 'acme-host',
+				'service.name'           => 'spoofed-service',
+				'auth.token'             => 'should-be-dropped',
+			]
+		);
+
+		$payload = $transport->format_payload( [ $this->make_event() ] );
+		$this->assertIsArray( $payload['resourceSpans'] );
+		$resource_span = $payload['resourceSpans'][0];
+		$this->assertIsArray( $resource_span );
+		$this->assertIsArray( $resource_span['resource'] );
+		$this->assertIsArray( $resource_span['resource']['attributes'] );
+
+		$attrs = $this->index_otlp_attributes( $resource_span['resource']['attributes'] );
+
+		$this->assertSame( [ 'stringValue' => 'production' ], $attrs['deployment.environment'] ?? null );
+		$this->assertSame( [ 'stringValue' => 'acme-host' ], $attrs['cloud.provider'] ?? null );
+		$this->assertSame( [ 'stringValue' => 'wp-cli' ], $attrs['service.name'] ?? null );
+		$this->assertArrayNotHasKey( 'auth.token', $attrs );
+	}
+
 	public function test_file_and_null_transports(): void {
 		$file_path = $this->temp_dir . '/events.jsonl';
 		$file      = new FileTransport( $file_path );

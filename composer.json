@@ -53,7 +53,31 @@
       "telemetry test",
       "telemetry reset-id",
       "telemetry clear"
-    ]
+    ],
+    "readme": {
+      "sections": [
+        "Overview",
+        "Using",
+        "Configuration",
+        "Hosting Providers",
+        "Privacy",
+        "Installing",
+        "Contributing",
+        "Support"
+      ],
+      "overview": {
+        "body": "bin/readme/overview.md"
+      },
+      "configuration": {
+        "body": "bin/readme/configuration.md"
+      },
+      "hostingproviders": {
+        "body": "bin/readme/hosting-providers.md"
+      },
+      "privacy": {
+        "body": "bin/readme/privacy.md"
+      }
+    }
   },
   "autoload": {
     "psr-4": {

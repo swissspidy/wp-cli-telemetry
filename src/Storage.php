@@ -163,8 +163,26 @@ final class Storage {
 	 * @return bool
 	 */
 	public function set_enabled( bool $enabled ): bool {
-		$config            = $this->read_config();
-		$config['enabled'] = $enabled;
+		return $this->update_config( [ 'enabled' => $enabled ] );
+	}
+
+	/**
+	 * Atomically merge updated keys and remove unset keys in local config.json.
+	 *
+	 * @param array<string, mixed> $updates    Key-value pairs to merge into config.json.
+	 * @param array<int, string>   $unset_keys Keys to remove from config.json.
+	 * @return bool
+	 */
+	public function update_config( array $updates, array $unset_keys = [] ): bool {
+		$config = $this->read_config();
+
+		foreach ( $unset_keys as $key ) {
+			unset( $config[ $key ] );
+		}
+
+		foreach ( $updates as $key => $value ) {
+			$config[ $key ] = $value;
+		}
 
 		return $this->write_config( $config );
 	}

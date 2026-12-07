@@ -42,7 +42,8 @@ final class TransportFactory {
 				$config->otlp_headers,
 				$config->api_key,
 				$config->timeout,
-				$config->otlp_endpoint_is_signal_specific
+				$config->otlp_endpoint_is_signal_specific,
+				$config->resource_attributes
 			),
 		};
 	}

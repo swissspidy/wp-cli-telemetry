@@ -25,6 +25,21 @@ final class PrivacySanitizer {
 	private const MAX_FLAG_COUNT = 30;
 
 	/**
+	 * Maximum length of an OTLP resource attribute key.
+	 */
+	private const MAX_RESOURCE_ATTRIBUTE_KEY_LENGTH = 64;
+
+	/**
+	 * Maximum length of an OTLP resource attribute value.
+	 */
+	private const MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH = 128;
+
+	/**
+	 * Maximum number of custom OTLP resource attributes accepted from configuration.
+	 */
+	private const MAX_RESOURCE_ATTRIBUTE_COUNT = 20;
+
+	/**
 	 * Sanitize a resolved command path given its classified origin.
 	 *
 	 * Custom (non-official) commands are replaced with "custom" unless the user
@@ -378,6 +393,53 @@ final class PrivacySanitizer {
 		}
 
 		return null;
+	}
+
+	/**
+	 * Sanitize custom OpenTelemetry resource attributes (e.g. from `OTEL_RESOURCE_ATTRIBUTES`).
+	 *
+	 * Accepts standard dotted attribute keys (`deployment.environment`, `cloud.provider`, etc.),
+	 * strips control characters, drops keys that look sensitive (secrets, tokens, emails),
+	 * and caps attribute count and lengths.
+	 *
+	 * @param array<string, mixed> $attributes Raw resource attribute map.
+	 * @return array<string, string>
+	 */
+	public static function sanitize_resource_attributes( array $attributes ): array {
+		$sanitized = [];
+
+		foreach ( $attributes as $raw_key => $raw_value ) {
+			if ( ! is_scalar( $raw_value ) ) {
+				continue;
+			}
+
+			$key = trim( (string) $raw_key );
+			if (
+				'' === $key
+				|| strlen( $key ) > self::MAX_RESOURCE_ATTRIBUTE_KEY_LENGTH
+				|| 1 !== preg_match( '/^[a-zA-Z][a-zA-Z0-9._-]*$/', $key )
+				|| self::looks_sensitive_key( $key )
+			) {
+				continue;
+			}
+
+			$value = trim( (string) preg_replace( '/[\x00-\x1F\x7F]+/', '', (string) $raw_value ) );
+			if ( '' === $value ) {
+				continue;
+			}
+
+			if ( strlen( $value ) > self::MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH ) {
+				$value = substr( $value, 0, self::MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH );
+			}
+
+			$sanitized[ $key ] = $value;
+
+			if ( count( $sanitized ) >= self::MAX_RESOURCE_ATTRIBUTE_COUNT ) {
+				break;
+			}
+		}
+
+		return $sanitized;
 	}
 
 	/**

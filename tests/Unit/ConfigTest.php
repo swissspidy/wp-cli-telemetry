@@ -187,16 +187,20 @@ final class ConfigTest extends TestCase {
 	public function test_worker_array_roundtrip(): void {
 		$original = Config::from_sources(
 			[
-				'transport'      => 'otlp',
-				'endpoint'       => 'https://otlp.example.com',
-				'otlp_signal'    => 'logs',
-				'otlp_headers'   => [
+				'transport'           => 'otlp',
+				'endpoint'            => 'https://otlp.example.com',
+				'otlp_signal'         => 'logs',
+				'otlp_headers'        => [
 					'Authorization' => 'Bearer abc',
 					'x-dataset'     => 'wp-cli',
 				],
-				'api_key'        => 'secret-xyz',
-				'timeout'        => 4.5,
-				'max_queue_size' => 120,
+				'resource_attributes' => [
+					'deployment.environment' => 'production',
+					'cloud.provider'         => 'acme-host',
+				],
+				'api_key'             => 'secret-xyz',
+				'timeout'             => 4.5,
+				'max_queue_size'      => 120,
 			],
 			[],
 			[],
@@ -215,9 +219,125 @@ final class ConfigTest extends TestCase {
 			],
 			$restored->otlp_headers
 		);
+		$this->assertSame(
+			[
+				'deployment.environment' => 'production',
+				'cloud.provider'         => 'acme-host',
+			],
+			$restored->resource_attributes
+		);
 		$this->assertSame( 'secret-xyz', $restored->api_key );
 		$this->assertSame( 4.5, $restored->timeout );
 		$this->assertSame( 120, $restored->max_queue_size );
 		$this->assertSame( '/tmp/wp-telemetry-worker', $restored->storage_dir );
+	}
+
+	public function test_resource_attributes_merge_and_precedence(): void {
+		$config = Config::from_sources(
+			[
+				'resource_attributes' => [
+					'deployment.environment' => 'staging',
+					'cloud.provider'         => 'yaml-host',
+				],
+			],
+			[],
+			[
+				'OTEL_RESOURCE_ATTRIBUTES'             => 'deployment.environment=production,cloud.region=eu-central-1,auth.token=secret',
+				'WP_CLI_TELEMETRY_RESOURCE_ATTRIBUTES' => 'cloud.provider=env-host',
+			],
+			'/tmp/wp-telemetry-resource'
+		);
+
+		$this->assertSame(
+			[
+				'deployment.environment' => 'production',
+				'cloud.provider'         => 'env-host',
+				'cloud.region'           => 'eu-central-1',
+			],
+			$config->resource_attributes
+		);
+	}
+
+	public function test_require_opt_in_policy_and_local_preferences(): void {
+		// Disabled by default when require_opt_in is true and user has not opted in.
+		$pending = Config::from_sources(
+			[
+				'endpoint'       => 'http://127.0.0.1:4318',
+				'require_opt_in' => true,
+			],
+			[],
+			[],
+			'/tmp/wp-telemetry-optin'
+		);
+		$this->assertTrue( $pending->require_opt_in );
+		$this->assertFalse( $pending->enabled );
+		$this->assertStringContainsString( 'Opt-in required', (string) $pending->disabled_reason );
+
+		// Enabled once the user explicitly opts in via config.json (`wp telemetry enable`).
+		$opted_in = Config::from_sources(
+			[
+				'endpoint'       => 'http://127.0.0.1:4318',
+				'require_opt_in' => true,
+			],
+			[ 'enabled' => true ],
+			[],
+			'/tmp/wp-telemetry-optin'
+		);
+		$this->assertTrue( $opted_in->enabled );
+		$this->assertSame( 'http://127.0.0.1:4318', $opted_in->endpoint );
+
+		// Enabled via WP_CLI_TELEMETRY_ENABLED=1 env var.
+		$opted_in_env = Config::from_sources(
+			[ 'require_opt_in' => true ],
+			[],
+			[ 'WP_CLI_TELEMETRY_ENABLED' => '1' ],
+			'/tmp/wp-telemetry-optin'
+		);
+		$this->assertTrue( $opted_in_env->enabled );
+
+		// Explicit opt-out (`wp telemetry disable` or `DO_NOT_TRACK`) always wins over WP_CLI_TELEMETRY_ENABLED.
+		$disabled_local = Config::from_sources(
+			[ 'require_opt_in' => true ],
+			[ 'enabled' => false ],
+			[ 'WP_CLI_TELEMETRY_ENABLED' => '1' ],
+			'/tmp/wp-telemetry-optin'
+		);
+		$this->assertFalse( $disabled_local->enabled );
+
+		$disabled_dnt = Config::from_sources(
+			[ 'require_opt_in' => true ],
+			[ 'enabled' => true ],
+			[ 'DO_NOT_TRACK' => '1' ],
+			'/tmp/wp-telemetry-optin'
+		);
+		$this->assertFalse( $disabled_dnt->enabled );
+
+		// Local-only choice beats YAML transport & endpoint, while local endpoint acts as fallback when YAML/env unset.
+		$local_only = Config::from_sources(
+			[
+				'transport' => 'otlp',
+				'endpoint'  => 'http://127.0.0.1:4318',
+			],
+			[
+				'enabled'    => true,
+				'local_only' => true,
+			],
+			[],
+			'/tmp/wp-telemetry-optin'
+		);
+		$this->assertSame( Config::TRANSPORT_NULL, $local_only->transport );
+		$this->assertFalse( $local_only->will_deliver_events() );
+
+		$local_endpoint = Config::from_sources(
+			[],
+			[
+				'enabled'  => true,
+				'endpoint' => 'https://my-otel.example.com',
+			],
+			[],
+			'/tmp/wp-telemetry-optin'
+		);
+		$this->assertSame( 'https://my-otel.example.com', $local_endpoint->endpoint );
+		$this->assertTrue( $local_endpoint->will_deliver_events() );
 	}
 }

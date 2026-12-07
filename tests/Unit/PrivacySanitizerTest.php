@@ -174,4 +174,31 @@ final class PrivacySanitizerTest extends TestCase {
 		$this->assertSame( '****', PrivacySanitizer::mask_secret( '1234' ) );
 		$this->assertSame( 'phc_********7890', PrivacySanitizer::mask_secret( 'phc_supersecretkey1234567890' ) );
 	}
+
+	public function test_resource_attributes_sanitization(): void {
+		$sanitized = PrivacySanitizer::sanitize_resource_attributes(
+			[
+				'deployment.environment' => "production\r\n",
+				'cloud.provider'         => 'acme-host',
+				'cloud.region'           => 'us-east-1',
+				'api_key'                => 'super-secret',
+				'user.email'             => 'alice@example.com',
+				'auth.token'             => 'bearer-123',
+				'123invalid'             => 'bad-key',
+				'bad key!'               => 'bad-key',
+				'empty.value'            => "   \t\n ",
+				'long.value'             => str_repeat( 'a', 200 ),
+			]
+		);
+
+		$this->assertSame(
+			[
+				'deployment.environment' => 'production',
+				'cloud.provider'         => 'acme-host',
+				'cloud.region'           => 'us-east-1',
+				'long.value'             => str_repeat( 'a', 128 ),
+			],
+			$sanitized
+		);
+	}
 }
