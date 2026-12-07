@@ -85,9 +85,9 @@ final class Telemetry {
 	/**
 	 * High-resolution start timestamp in nanoseconds (`hrtime(true)` on PHP 7.3+ or `microtime(true)` fallback).
 	 *
-	 * @var int
+	 * @var float
 	 */
-	private $started_at_ns = 0;
+	private $started_at_ns = 0.0;
 
 	/**
 	 * Pending event type (`command_executed` or `remote_command_executed`).
@@ -501,8 +501,8 @@ final class Telemetry {
 				return;
 			}
 
-			$elapsed_ns  = max( 0, $this->now_ns() - $this->started_at_ns );
-			$duration_ms = (int) round( $elapsed_ns / 1000000 );
+			$elapsed_ns  = max( 0.0, $this->now_ns() - $this->started_at_ns );
+			$duration_ms = (int) round( $elapsed_ns / 1000000.0 );
 
 			if ( ! $this->autocorrect_used && class_exists( 'WP_CLI' ) ) {
 				$final_runner_args = WP_CLI::get_runner()->arguments;
@@ -843,14 +843,16 @@ final class Telemetry {
 	 * Return a high-resolution monotonic timestamp in nanoseconds (`hrtime(true)` on PHP 7.3+,
 	 * falling back to `microtime(true)` on PHP 7.2).
 	 *
-	 * @return int
+	 * Returned as float to avoid 32-bit integer truncation before subtraction on 32-bit builds.
+	 *
+	 * @return float
 	 */
-	private function now_ns(): int {
+	private function now_ns(): float {
 		if ( function_exists( 'hrtime' ) ) {
 			// phpcs:ignore PHPCompatibility.FunctionUse.NewFunctions.hrtimeFound -- Guarded by function_exists() for PHP 7.2 compatibility.
-			return (int) hrtime( true );
+			return (float) hrtime( true );
 		}
 
-		return (int) round( microtime( true ) * 1000000000 );
+		return microtime( true ) * 1000000000.0;
 	}
 }
