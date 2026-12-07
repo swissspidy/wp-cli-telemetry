@@ -167,37 +167,21 @@ final class Dispatcher {
 			try {
 				$result = $active_transport->send( $events );
 			} catch ( \Throwable $e ) {
-				if ( $this->should_requeue_after_failure( $clear_epoch_before ) ) {
-					$this->storage->requeue( $events );
-				}
+				$this->storage->requeue( $events, $clear_epoch_before );
 				throw $e;
 			}
 
 			if ( $result->success ) {
 				$this->storage->record_flush_time();
-			} elseif ( $result->sent_count < count( $events ) && $this->should_requeue_after_failure( $clear_epoch_before ) ) {
+			} elseif ( $result->sent_count < count( $events ) ) {
 				$remaining = array_slice( $events, $result->sent_count );
-				$this->storage->requeue( $remaining );
+				$this->storage->requeue( $remaining, $clear_epoch_before );
 			}
 
 			return $result;
 		} finally {
 			$this->storage->release_flush_lock( $lock );
 		}
-	}
-
-	/**
-	 * Determine whether undelivered events should be returned to the queue after a failed send.
-	 *
-	 * Preserves events across a plain `wp telemetry disable`, but skips requeuing if the queue
-	 * was explicitly purged via `clear_queue()` (e.g. `wp telemetry disable --clear-queue`)
-	 * while the flush was in flight.
-	 *
-	 * @param int $clear_epoch_before Queue clear epoch observed prior to draining.
-	 * @return bool
-	 */
-	private function should_requeue_after_failure( int $clear_epoch_before ): bool {
-		return $this->storage->get_queue_clear_epoch() === $clear_epoch_before;
 	}
 
 	/**

@@ -494,10 +494,15 @@ final class Storage {
 	/**
 	 * Re-prepend undelivered events back into the queue (respecting max_queue_size).
 	 *
-	 * @param array<int, Event> $events Events that could not be delivered.
+	 * When `$expected_clear_epoch` is provided, verifies under the same exclusive queue lock
+	 * used by `clear_queue()` that no purge occurred since the batch was drained; if the epoch
+	 * changed, skips requeuing so purged events are never restored.
+	 *
+	 * @param array<int, Event> $events               Events that could not be delivered.
+	 * @param int|null          $expected_clear_epoch Optional queue clear epoch observed when draining.
 	 * @return bool
 	 */
-	public function requeue( array $events ): bool {
+	public function requeue( array $events, ?int $expected_clear_epoch = null ): bool {
 		if ( [] === $events ) {
 			return true;
 		}
@@ -512,9 +517,16 @@ final class Storage {
 			return false;
 		}
 
+		$locked = false;
+
 		try {
 			if ( ! flock( $fp, LOCK_EX ) ) {
 				return false;
+			}
+			$locked = true;
+
+			if ( null !== $expected_clear_epoch && $this->get_queue_clear_epoch() !== $expected_clear_epoch ) {
+				return true;
 			}
 
 			$existing_raw   = stream_get_contents( $fp );
@@ -542,8 +554,10 @@ final class Storage {
 				fwrite( $fp, implode( "\n", $merged ) . "\n" );
 			}
 			fflush( $fp );
-			flock( $fp, LOCK_UN );
 		} finally {
+			if ( $locked ) {
+				flock( $fp, LOCK_UN );
+			}
 			fclose( $fp );
 		}
 

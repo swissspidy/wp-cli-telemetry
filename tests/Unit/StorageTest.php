@@ -189,6 +189,12 @@ final class StorageTest extends TestCase {
 		$drained = $storage->drain_queue_with_epoch();
 		$this->assertCount( 1, $drained['events'] );
 		$this->assertSame( 1, $drained['clear_epoch'] );
+
+		// Requeue with a stale pre-clear epoch (0) is ignored; matching epoch (1) succeeds.
+		$this->assertTrue( $storage->requeue( $drained['events'], 0 ) );
+		$this->assertSame( 0, $storage->get_queue_count() );
+		$this->assertTrue( $storage->requeue( $drained['events'], 1 ) );
+		$this->assertSame( 1, $storage->get_queue_count() );
 	}
 
 	private function remove_directory( string $dir ): void {
