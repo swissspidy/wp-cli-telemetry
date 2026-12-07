@@ -248,7 +248,26 @@ Feature: Manage and record anonymous WP-CLI telemetry
     When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 WP_CLI_TELEMETRY_TRANSPORT=file WP_CLI_TELEMETRY_ENDPOINT={RUN_DIR}/blocked-before-opt-in.jsonl WP_CLI_TELEMETRY_MODE=sync wp cli version`
     Then the blocked-before-opt-in.jsonl file should not exist
 
-    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry enable --local-only`
+    When I try `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 WP_CLI_TELEMETRY_TRANSPORT=otlp wp telemetry enable --local-only`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      Cannot enable `--local-only` while `WP_CLI_TELEMETRY_TRANSPORT` is set to "otlp"
+      """
+
+    When I try `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 WP_CLI_TELEMETRY_LOCAL_HISTORY=0 wp telemetry enable --local-only`
+    Then the return code should be 0
+    And STDOUT should contain:
+      """
+      Success: Anonymous WP-CLI telemetry is enabled in local-only mode
+      """
+    And STDERR should contain:
+      """
+      Local history is disabled by configuration
+      """
+
+    # Bare `wp telemetry enable` preserves a previously saved `--local-only` preference.
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry enable`
     Then STDOUT should contain:
       """
       Success: Anonymous WP-CLI telemetry is enabled in local-only mode
@@ -259,6 +278,13 @@ Feature: Manage and record anonymous WP-CLI telemetry
       | setting   | value |
       | enabled   | yes   |
       | transport | null  |
+
+    When I try `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_API_KEY=secret-token wp telemetry enable --endpoint=http://collector.example.com`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      Refusing to save an unencrypted `http://` endpoint
+      """
 
     When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry enable --endpoint=https://otlp.example.com`
     Then STDOUT should contain:
@@ -283,4 +309,5 @@ Feature: Manage and record anonymous WP-CLI telemetry
       """
       "acme-host"
       """
+
 

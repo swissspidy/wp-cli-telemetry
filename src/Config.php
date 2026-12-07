@@ -200,7 +200,10 @@ final class Config {
 			}
 		}
 
-		$local_endpoint = isset( $local_config['endpoint'] ) && is_string( $local_config['endpoint'] ) && '' !== trim( $local_config['endpoint'] )
+		$local_endpoint = self::TRANSPORT_OTLP === $transport
+			&& isset( $local_config['endpoint'] )
+			&& is_string( $local_config['endpoint'] )
+			&& '' !== trim( $local_config['endpoint'] )
 			? trim( $local_config['endpoint'] )
 			: self::DEFAULT_ENDPOINT;
 
@@ -534,7 +537,10 @@ final class Config {
 			} elseif ( is_array( $yaml_config['resource_attributes'] ) ) {
 				foreach ( $yaml_config['resource_attributes'] as $name => $value ) {
 					if ( is_string( $name ) && is_scalar( $value ) ) {
-						$attributes[ $name ] = (string) $value;
+						$trimmed_name = trim( $name );
+						if ( '' !== $trimmed_name ) {
+							$attributes[ $trimmed_name ] = (string) $value;
+						}
 					}
 				}
 			}

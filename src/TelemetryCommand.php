@@ -407,18 +407,21 @@ final class TelemetryCommand extends WP_CLI_Command {
 	 * ## OPTIONS
 	 *
 	 * [--local-only]
-	 * : Enable local stats and audit logging only, without sending events remotely.
+	 * : Enable local stats and audit logging only, without sending events remotely. Use `--no-local-only` to switch back to remote delivery.
 	 *
 	 * [--endpoint=<url>]
-	 * : Save an OTLP/HTTP collector endpoint URL in local preferences (`~/.wp-cli/telemetry/config.json`).
+	 * : Save an OTLP/HTTP collector endpoint URL in local preferences (`~/.wp-cli/telemetry/config.json`) and switch out of local-only mode.
 	 *
 	 * ## EXAMPLES
 	 *
-	 *     # Enable telemetry using the configured endpoint (or local-only if none is set).
+	 *     # Enable telemetry while preserving any existing local-only preference.
 	 *     $ wp telemetry enable
 	 *
 	 *     # Opt in to local stats and audit logging without remote network delivery.
 	 *     $ wp telemetry enable --local-only
+	 *
+	 *     # Switch back from local-only mode to the configured remote collector.
+	 *     $ wp telemetry enable --no-local-only
 	 *
 	 *     # Opt in and save a personal OTLP collector endpoint.
 	 *     $ wp telemetry enable --endpoint=https://otlp.example.com
@@ -430,19 +433,32 @@ final class TelemetryCommand extends WP_CLI_Command {
 	public function enable( array $args, array $assoc_args ): void {
 		$telemetry  = Telemetry::instance();
 		$storage    = $telemetry->create_storage();
-		$local_only = (bool) Utils\get_flag_value( $assoc_args, 'local-only', false );
+		$local_only = Utils\get_flag_value( $assoc_args, 'local-only', null );
 		$endpoint   = Utils\get_flag_value( $assoc_args, 'endpoint', null );
 
-		if ( $local_only && null !== $endpoint ) {
+		if ( true === $local_only && null !== $endpoint ) {
 			WP_CLI::error( 'Cannot combine `--local-only` with `--endpoint`.' );
+		}
+
+		// Refuse to save opt-in for `--local-only` when the environment explicitly forces a remote/file transport.
+		if ( true === $local_only ) {
+			$env_transport = getenv( 'WP_CLI_TELEMETRY_TRANSPORT' );
+			if ( false !== $env_transport && '' !== trim( $env_transport ) && Config::TRANSPORT_NULL !== strtolower( trim( $env_transport ) ) ) {
+				WP_CLI::error(
+					sprintf(
+						'Cannot enable `--local-only` while `WP_CLI_TELEMETRY_TRANSPORT` is set to "%s". Unset `WP_CLI_TELEMETRY_TRANSPORT` or set it to `null` first.',
+						trim( $env_transport )
+					)
+				);
+			}
 		}
 
 		$updates    = [ 'enabled' => true ];
 		$unset_keys = [];
 
-		if ( $local_only ) {
+		if ( true === $local_only ) {
 			$updates['local_only'] = true;
-		} else {
+		} elseif ( false === $local_only || null !== $endpoint ) {
 			$unset_keys[] = 'local_only';
 		}
 
@@ -453,6 +469,15 @@ final class TelemetryCommand extends WP_CLI_Command {
 			$scheme = strtolower( (string) parse_url( $trimmed, PHP_URL_SCHEME ) );
 			if ( '' === $trimmed || ! in_array( $scheme, [ 'http', 'https' ], true ) || false === filter_var( $trimmed, FILTER_VALIDATE_URL ) ) {
 				WP_CLI::error( 'Invalid `--endpoint` URL. Expected an `http://` or `https://` URL.' );
+			}
+
+			$current_config = $telemetry->resolve_config();
+			if ( \WP_CLI\Telemetry\Transport\OtlpTransport::is_insecure_credentialed_request( $trimmed, $current_config->otlp_headers, $current_config->api_key ) ) {
+				WP_CLI::error( 'Refusing to save an unencrypted `http://` endpoint while OTLP credentials (`api_key` or auth headers) are configured. Use `https://` or a credential-free local collector.' );
+			}
+
+			if ( 'http' === $scheme && ! \WP_CLI\Telemetry\Transport\OtlpTransport::is_loopback_url( $trimmed ) && [] !== $current_config->otlp_headers ) {
+				WP_CLI::error( 'Refusing to save a non-loopback `http://` endpoint while custom OTLP headers are configured. Use `https://` instead.' );
 			}
 
 			$requested_endpoint  = $trimmed;
@@ -479,16 +504,11 @@ final class TelemetryCommand extends WP_CLI_Command {
 			);
 		}
 
-		if ( $local_only && Config::TRANSPORT_NULL !== $config->transport ) {
-			WP_CLI::warning(
-				sprintf(
-					'Saved local-only preference, but `WP_CLI_TELEMETRY_TRANSPORT` currently overrides transport to "%s".',
-					$config->transport
-				)
-			);
-		}
-
 		if ( Config::TRANSPORT_NULL === $config->transport ) {
+			if ( ! $config->local_history ) {
+				WP_CLI::warning( 'Local history is disabled by configuration, so no local stats or audit log entries will be recorded.' );
+			}
+
 			WP_CLI::success( 'Anonymous WP-CLI telemetry is enabled in local-only mode (no remote delivery).' );
 			return;
 		}

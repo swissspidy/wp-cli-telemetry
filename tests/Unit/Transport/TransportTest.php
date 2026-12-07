@@ -182,6 +182,31 @@ final class TransportTest extends TestCase {
 		$this->assertArrayNotHasKey( 'auth.token', $attrs );
 	}
 
+	public function test_otlp_refuses_credentials_over_plaintext_http(): void {
+		$http = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
+
+		$with_api_key = new OtlpTransport( $http, 'http://collector.example.com', OtlpTransport::SIGNAL_TRACES, [], 'secret-token' );
+		$res_api_key  = $with_api_key->send( [ $this->make_event() ] );
+		$this->assertFalse( $res_api_key->success );
+		$this->assertCount( 0, $http->requests );
+
+		$with_auth_header = new OtlpTransport(
+			$http,
+			'http://collector.example.com',
+			OtlpTransport::SIGNAL_TRACES,
+			[ 'Authorization' => 'Bearer secret-token' ]
+		);
+		$res_auth_header  = $with_auth_header->send( [ $this->make_event() ] );
+		$this->assertFalse( $res_auth_header->success );
+		$this->assertCount( 0, $http->requests );
+
+		// Credential-free loopback HTTP collector remains allowed.
+		$loopback     = new OtlpTransport( $http, 'http://127.0.0.1:4318' );
+		$res_loopback = $loopback->send( [ $this->make_event() ] );
+		$this->assertTrue( $res_loopback->success );
+		$this->assertCount( 1, $http->requests );
+	}
+
 	public function test_file_and_null_transports(): void {
 		$file_path = $this->temp_dir . '/events.jsonl';
 		$file      = new FileTransport( $file_path );

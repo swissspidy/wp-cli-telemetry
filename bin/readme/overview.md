@@ -2,7 +2,7 @@ Opt-in anonymous usage telemetry and personal local usage stats for [WP-CLI](htt
 
 Installing this WP-CLI package lets users:
 
-- Share strictly anonymized usage statistics via standard **OpenTelemetry (OTLP/HTTP JSON)** (`POST /v1/traces` or `POST /v1/logs`).
+- Share anonymized built-in usage statistics via standard **OpenTelemetry (OTLP/HTTP JSON)** (`POST /v1/traces` or `POST /v1/logs`). Note: custom `OTEL_RESOURCE_ATTRIBUTES` / `telemetry.resource_attributes` values configured by an operator are filtered by key name only and are not inspected for personal data, so operators should avoid placing identifying values in them.
 - Inspect personal local WP-CLI usage statistics (`wp telemetry stats`) and audit every anonymized event recorded locally (`wp telemetry log`), backed by **SQLite** with automatic **JSONL** fallback.
 
 ### Requirements

@@ -63,6 +63,7 @@ telemetry:
 ```
 
 - **Explicit opt-in model (`require_opt_in: true`):** Nothing is collected or sent until a customer runs `wp telemetry enable` (or sets `WP_CLI_TELEMETRY_ENABLED=1`), or `wp telemetry enable --local-only` to use local stats with zero remote traffic.
+  > **YAML inheritance note:** WP-CLI replaces the entire `telemetry:` map when a project `wp-cli.yml` defines its own `telemetry:` section, so omitting `require_opt_in` in a project `wp-cli.yml` resets it to `false`. Set `WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1` in the shell/container environment whenever the host opt-in policy must persist across project-level `wp-cli.yml` files.
 - **Opt-out model (`require_opt_in: false`, default):** Telemetry is active by default, and customers can opt out anytime via `wp telemetry disable`, `DO_NOT_TRACK=1`, `WP_CLI_TELEMETRY_DISABLED=1`, `wp telemetry enable --local-only`, or `telemetry: { enabled: false }` in a project `wp-cli.yml`.
 
 ### Option 2: Container / Kubernetes Environment Variables

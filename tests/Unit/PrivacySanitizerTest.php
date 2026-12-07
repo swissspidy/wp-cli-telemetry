@@ -188,6 +188,8 @@ final class PrivacySanitizerTest extends TestCase {
 				'bad key!'               => 'bad-key',
 				'empty.value'            => "   \t\n ",
 				'long.value'             => str_repeat( 'a', 200 ),
+				'multibyte.value'        => str_repeat( 'é', 80 ),
+				'invalid.utf8'           => "bad\xFF\xFEbytes",
 			]
 		);
 
@@ -197,8 +199,10 @@ final class PrivacySanitizerTest extends TestCase {
 				'cloud.provider'         => 'acme-host',
 				'cloud.region'           => 'us-east-1',
 				'long.value'             => str_repeat( 'a', 128 ),
+				'multibyte.value'        => str_repeat( 'é', 64 ),
 			],
 			$sanitized
 		);
+		$this->assertNotFalse( json_encode( $sanitized ) );
 	}
 }

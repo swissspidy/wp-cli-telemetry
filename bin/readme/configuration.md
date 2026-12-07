@@ -36,11 +36,16 @@ wp telemetry enable --endpoint=https://otlp.example.com
 
 # Keep local stats & audit log while disabling remote network delivery:
 wp telemetry enable --local-only
+
+# Explicitly switch back from local-only mode to the configured remote collector:
+wp telemetry enable --no-local-only
 ```
+
+Note: Setting `WP_CLI_TELEMETRY_TRANSPORT=otlp` in the environment overrides a saved `--local-only` preference (and `wp telemetry enable --local-only` refuses to opt in while a conflicting `WP_CLI_TELEMETRY_TRANSPORT` env var is set). Unset `WP_CLI_TELEMETRY_TRANSPORT` or set `WP_CLI_TELEMETRY_TRANSPORT=null` to guarantee local-only behavior. A bare `wp telemetry enable` preserves any previously saved `--local-only` choice.
 
 For local auditing or offline pipelines, you can also use `transport: file` (appends JSONL to a `0600` file) or `transport: "null"` (local-only mode with zero network requests—quoted so YAML loads it as the string `"null"`).
 
-> **Tip for public community telemetry:** Do not embed a raw backend ingest token in a publicly distributed package. Point `endpoint` at an OpenTelemetry Collector or a lightweight reverse-proxy Worker that rate-limits traffic and injects your backend's `Authorization` header server-side.
+> **Tip for public community telemetry:** Do not embed a raw backend ingest token in a publicly distributed package. Point `endpoint` at an OpenTelemetry Collector or a lightweight reverse-proxy Worker that rate-limits traffic and injects your backend's `Authorization` header server-side. Sending credentials (`api_key`, URL credentials, or auth headers) over unencrypted `http://` is rejected; use `https://` or a credential-free loopback collector (`http://127.0.0.1:4318`).
 
 ### Environment Variables Reference
 
@@ -61,8 +66,8 @@ Environment variables take precedence over `wp-cli.yml` and local preferences (n
 | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | _(empty)_ | Signal-specific OTLP trace headers. |
 | `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | _(empty)_ | Signal-specific OTLP log headers. |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | _(empty)_ | Standard OTel request timeout in milliseconds. |
-| `OTEL_RESOURCE_ATTRIBUTES` | _(empty)_ | Comma-separated W3C Baggage OTel resource attributes (e.g. `deployment.environment=production,cloud.provider=acme`). Sensitive keys are stripped and built-in SDK attributes cannot be overwritten. |
-| `WP_CLI_TELEMETRY_RESOURCE_ATTRIBUTES` | _(empty)_ | Additional OTel resource attributes (overrides `OTEL_RESOURCE_ATTRIBUTES` and YAML `resource_attributes`). |
+| `OTEL_RESOURCE_ATTRIBUTES` | _(empty)_ | Comma-separated W3C Baggage OTel resource attributes (e.g. `deployment.environment=production,cloud.provider=acme`). Filtering checks attribute keys (not whether values identify users) and prevents overwriting built-in SDK attributes—review inherited environment attributes for identifying values before exporting to a collector. |
+| `WP_CLI_TELEMETRY_RESOURCE_ATTRIBUTES` | _(empty)_ | Additional OTel resource attributes (overrides `OTEL_RESOURCE_ATTRIBUTES` and YAML `resource_attributes`; same key-only filtering applies). |
 | `WP_CLI_TELEMETRY_OTLP_SIGNAL` | `traces` | OTLP signal type: `traces` (`/v1/traces`) or `logs` (`/v1/logs`). |
 | `WP_CLI_TELEMETRY_OTLP_HEADERS` | _(empty)_ | Additional OTLP headers (overrides `OTEL_EXPORTER_OTLP_*_HEADERS`). |
 | `WP_CLI_TELEMETRY_API_KEY` | _(empty)_ | Optional Bearer token fallback when no `Authorization` header is set. |

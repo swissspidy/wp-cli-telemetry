@@ -113,7 +113,17 @@ final class OtlpTransport implements TransportInterface {
 			return new TransportResult( false, 0, 0, '', 'OTLP endpoint is not configured.' );
 		}
 
-		$url         = $this->build_request_url();
+		$url = $this->build_request_url();
+		if ( self::is_insecure_credentialed_request( $url, $this->headers, $this->api_key ) ) {
+			return new TransportResult(
+				false,
+				0,
+				0,
+				'',
+				'Refusing to send OTLP credentials over unencrypted HTTP. Use HTTPS or a credential-free local collector.'
+			);
+		}
+
 		$headers     = $this->build_request_headers();
 		$sent_total  = 0;
 		$last_status = 0;
@@ -211,6 +221,66 @@ final class OtlpTransport implements TransportInterface {
 		}
 
 		return $headers;
+	}
+
+	/**
+	 * Determine whether sending credentials to the given URL would transmit them over plaintext HTTP.
+	 *
+	 * Rejects `http://` destinations whenever a bearer `api_key`, embedded URL credentials,
+	 * or sensitive/authentication headers are configured (while keeping HTTPS and
+	 * credential-free loopback collectors allowed).
+	 *
+	 * @param string                $url     Target endpoint URL.
+	 * @param array<string, string> $headers Custom OTLP headers.
+	 * @param string                $api_key Optional bearer API key.
+	 * @return bool
+	 */
+	public static function is_insecure_credentialed_request( string $url, array $headers, string $api_key ): bool {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Runs in standalone worker without WordPress.
+		$scheme = strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) );
+		if ( 'http' !== $scheme ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Runs in standalone worker without WordPress.
+		if ( '' !== (string) parse_url( $url, PHP_URL_USER ) || '' !== (string) parse_url( $url, PHP_URL_PASS ) ) {
+			return true;
+		}
+
+		if ( '' !== trim( $api_key ) ) {
+			return true;
+		}
+
+		foreach ( array_keys( $headers ) as $header_name ) {
+			$lower = strtolower( trim( $header_name ) );
+			if (
+				'authorization' === $lower
+				|| 'proxy-authorization' === $lower
+				|| 'x-honeycomb-team' === $lower
+				|| PrivacySanitizer::looks_sensitive_key( $lower )
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Check whether a URL points to a loopback interface (`localhost`, `127.0.0.0/8`, or `::1`).
+	 *
+	 * @param string $url Target endpoint URL.
+	 * @return bool
+	 */
+	public static function is_loopback_url( string $url ): bool {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Runs in standalone worker without WordPress.
+		$host = strtolower( trim( (string) parse_url( $url, PHP_URL_HOST ), '[] ' ) );
+
+		if ( 'localhost' === $host || '::1' === $host ) {
+			return true;
+		}
+
+		return str_starts_with( $host, '127.' ) && false !== filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 );
 	}
 
 	/**

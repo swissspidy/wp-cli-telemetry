@@ -236,8 +236,8 @@ final class ConfigTest extends TestCase {
 		$config = Config::from_sources(
 			[
 				'resource_attributes' => [
-					'deployment.environment' => 'staging',
-					'cloud.provider'         => 'yaml-host',
+					' deployment.environment ' => 'staging',
+					'cloud.provider'           => 'yaml-host',
 				],
 			],
 			[],
@@ -312,7 +312,7 @@ final class ConfigTest extends TestCase {
 		);
 		$this->assertFalse( $disabled_dnt->enabled );
 
-		// Local-only choice beats YAML transport & endpoint, while local endpoint acts as fallback when YAML/env unset.
+		// Local-only choice beats YAML transport & endpoint, while local endpoint acts as fallback for OTLP only.
 		$local_only = Config::from_sources(
 			[
 				'transport' => 'otlp',
@@ -339,5 +339,18 @@ final class ConfigTest extends TestCase {
 		);
 		$this->assertSame( 'https://my-otel.example.com', $local_endpoint->endpoint );
 		$this->assertTrue( $local_endpoint->will_deliver_events() );
+
+		// Saved OTLP endpoint must not be reused as a file path when transport is `file`.
+		$file_transport = Config::from_sources(
+			[ 'transport' => 'file' ],
+			[
+				'enabled'  => true,
+				'endpoint' => 'https://my-otel.example.com',
+			],
+			[],
+			'/tmp/wp-telemetry-opt-in'
+		);
+		$this->assertSame( Config::TRANSPORT_FILE, $file_transport->transport );
+		$this->assertSame( '', $file_transport->endpoint );
 	}
 }

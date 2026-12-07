@@ -424,12 +424,15 @@ final class PrivacySanitizer {
 			}
 
 			$value = trim( (string) preg_replace( '/[\x00-\x1F\x7F]+/', '', (string) $raw_value ) );
-			if ( '' === $value ) {
+			if ( '' === $value || 1 !== preg_match( '//u', $value ) ) {
 				continue;
 			}
 
 			if ( strlen( $value ) > self::MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH ) {
-				$value = substr( $value, 0, self::MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH );
+				$value = self::truncate_utf8_bytes( $value, self::MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH );
+				if ( '' === $value ) {
+					continue;
+				}
 			}
 
 			$sanitized[ $key ] = $value;
@@ -481,12 +484,36 @@ final class PrivacySanitizer {
 	}
 
 	/**
-	 * Heuristic check for flag keys that look like secrets when no synopsis allowlist exists.
+	 * Truncate a valid UTF-8 string to at most `$max_bytes` bytes without splitting a multibyte character.
 	 *
-	 * @param string $key Candidate flag key.
+	 * @param string $value     Valid UTF-8 string.
+	 * @param int    $max_bytes Maximum byte length.
+	 * @return string
+	 */
+	private static function truncate_utf8_bytes( string $value, int $max_bytes ): string {
+		if ( strlen( $value ) <= $max_bytes ) {
+			return $value;
+		}
+
+		if ( function_exists( 'mb_strcut' ) ) {
+			return mb_strcut( $value, 0, $max_bytes, 'UTF-8' );
+		}
+
+		$truncated = substr( $value, 0, $max_bytes );
+		while ( '' !== $truncated && 1 !== preg_match( '//u', $truncated ) ) {
+			$truncated = substr( $truncated, 0, -1 );
+		}
+
+		return $truncated;
+	}
+
+	/**
+	 * Heuristic check for keys or headers that look like credentials or PII.
+	 *
+	 * @param string $key Candidate flag, attribute, or header key.
 	 * @return bool
 	 */
-	private static function looks_sensitive_key( string $key ): bool {
+	public static function looks_sensitive_key( string $key ): bool {
 		$lower = strtolower( $key );
 		foreach ( [ 'pass', 'secret', 'token', 'key', 'auth', 'pwd', 'cred', 'cookie', 'session', 'email' ] as $needle ) {
 			if ( str_contains( $lower, $needle ) ) {
