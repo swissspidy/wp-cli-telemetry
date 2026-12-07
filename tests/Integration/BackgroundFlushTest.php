@@ -198,13 +198,17 @@ final class BackgroundFlushTest extends TestCase {
 		$stats = json_decode( $stats_result['stdout'], true );
 		$this->assertIsArray( $stats );
 		$this->assertSame( 1, $stats['total_runs'] );
-		$this->assertSame( 1, $stats['sent_runs'] );
+		$this->assertIsArray( $stats['delivery'] );
+		$this->assertSame( 1, $stats['delivery']['file'] );
+		$this->assertSame( 0, $stats['delivery']['sent'] );
 
 		$log_result = $this->run_wp( $wp_bin, $entrypoint, [ 'telemetry', 'log', '--format=json' ], $env );
 		$this->assertSame( 0, $log_result['exit_code'], $log_result['stderr'] );
 		$log_entries = json_decode( $log_result['stdout'], true );
 		$this->assertIsArray( $log_entries );
 		$this->assertCount( 1, $log_entries );
+		$this->assertIsArray( $log_entries[0] );
+		$this->assertSame( 'file', $log_entries[0]['delivery_status'] );
 
 		// 4. Disable telemetry via `wp telemetry disable` and ensure subsequent commands are NOT recorded.
 		$disable_result = $this->run_wp( $wp_bin, $entrypoint, [ 'telemetry', 'disable' ], $env );

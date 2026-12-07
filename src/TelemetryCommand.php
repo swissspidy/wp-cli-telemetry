@@ -236,8 +236,15 @@ final class TelemetryCommand extends WP_CLI_Command {
 				'value'  => (string) $summary['total_runs'],
 			],
 			[
-				'metric' => 'Dispatched upstream',
-				'value'  => (string) $summary['sent_runs'],
+				'metric' => 'Delivery',
+				'value'  => sprintf(
+					'sent: %d, queued: %d, file: %d, local_only: %d, failed: %d',
+					$summary['delivery'][ Dispatcher::STATUS_SENT ] ?? 0,
+					$summary['delivery'][ Dispatcher::STATUS_QUEUED ] ?? 0,
+					$summary['delivery'][ Dispatcher::STATUS_FILE ] ?? 0,
+					$summary['delivery'][ Dispatcher::STATUS_LOCAL_ONLY ] ?? 0,
+					$summary['delivery'][ Dispatcher::STATUS_FAILED ] ?? 0
+				),
 			],
 			[
 				'metric' => 'Success rate',
@@ -335,8 +342,8 @@ final class TelemetryCommand extends WP_CLI_Command {
 		if ( 'json' === $format ) {
 			$payload = array_map(
 				static fn ( array $record ): array => [
-					'sent'  => $record['sent'],
-					'event' => $record['event'],
+					'delivery_status' => $record['delivery_status'],
+					'event'           => $record['event'],
 				],
 				$records
 			);
@@ -358,7 +365,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 			return;
 		}
 
-		$default_fields = [ 'timestamp', 'command', 'origin', 'flags', 'duration_ms', 'memory_mb', 'outcome', 'sent' ];
+		$default_fields = [ 'timestamp', 'command', 'origin', 'flags', 'duration_ms', 'memory_mb', 'outcome', 'delivery' ];
 		$fields_raw     = Utils\get_flag_value( $assoc_args, 'fields', null );
 		$fields         = $default_fields;
 		if ( is_string( $fields_raw ) && '' !== trim( $fields_raw ) ) {
@@ -378,7 +385,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 				'duration_ms' => (string) $record['duration_ms'],
 				'memory_mb'   => sprintf( '%.1f', $record['peak_memory_mb'] ),
 				'outcome'     => $record['outcome'],
-				'sent'        => $record['sent'] ? 'yes' : 'no',
+				'delivery'    => $record['delivery_status'],
 			],
 			$records
 		);
@@ -442,7 +449,11 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$clear_queue = (bool) Utils\get_flag_value( $assoc_args, 'clear-queue', false );
 		if ( $clear_queue ) {
 			$cleared = $storage->clear_queue();
-			WP_CLI::log( sprintf( 'Cleared %d queued event(s).', $cleared ) );
+			if ( false === $cleared ) {
+				WP_CLI::warning( 'Failed to clear queued telemetry events.' );
+			} else {
+				WP_CLI::log( sprintf( 'Cleared %d queued event(s).', $cleared ) );
+			}
 		}
 
 		WP_CLI::success( 'Anonymous WP-CLI telemetry is disabled.' );
@@ -549,6 +560,12 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$telemetry = Telemetry::instance();
 		$config    = $telemetry->resolve_config();
 
+		if ( ! $config->enabled ) {
+			WP_CLI::error(
+				sprintf( 'Telemetry is disabled (%s).', $config->disabled_reason ?? 'opted out' )
+			);
+		}
+
 		if ( ! $config->is_transport_configured() && null === $telemetry->get_custom_transport() ) {
 			WP_CLI::error(
 				sprintf( 'Telemetry transport "%s" is not configured. Check `wp telemetry status`.', $config->transport )
@@ -600,6 +617,12 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$telemetry = Telemetry::instance();
 		$config    = $telemetry->resolve_config();
 		$verbose   = (bool) Utils\get_flag_value( $assoc_args, 'verbose', false );
+
+		if ( ! $config->enabled ) {
+			WP_CLI::error(
+				sprintf( 'Telemetry is disabled (%s).', $config->disabled_reason ?? 'opted out' )
+			);
+		}
 
 		if ( ! $config->is_transport_configured() && null === $telemetry->get_custom_transport() ) {
 			WP_CLI::error(
@@ -704,7 +727,13 @@ final class TelemetryCommand extends WP_CLI_Command {
 
 		if ( $clear_all ) {
 			$queued  = $telemetry->create_storage( $config )->clear_queue();
-			$history = $telemetry->create_history_store( $config )->clear();
+			$history = History\HistoryStoreFactory::clear_all( $config );
+			if ( false === $queued && false === $history ) {
+				WP_CLI::error( 'Failed to clear queued telemetry events and local telemetry history.' );
+			}
+			if ( false === $queued ) {
+				WP_CLI::error( sprintf( 'Cleared %d local history event(s), but failed to clear queued telemetry events.', (int) $history ) );
+			}
 			if ( false === $history ) {
 				WP_CLI::error( sprintf( 'Cleared %d queued event(s), but failed to clear local telemetry history.', $queued ) );
 			}
@@ -713,7 +742,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		if ( $clear_history ) {
-			$history = $telemetry->create_history_store( $config )->clear();
+			$history = History\HistoryStoreFactory::clear_all( $config );
 			if ( false === $history ) {
 				WP_CLI::error( 'Failed to clear local telemetry history.' );
 			}
@@ -722,6 +751,9 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		$cleared = $telemetry->create_storage( $config )->clear_queue();
+		if ( false === $cleared ) {
+			WP_CLI::error( 'Failed to clear queued telemetry events.' );
+		}
 		WP_CLI::success( sprintf( 'Cleared %d queued telemetry event(s).', $cleared ) );
 	}
 

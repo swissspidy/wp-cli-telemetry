@@ -89,9 +89,10 @@ final class CommandInspector {
 		bool $is_deprecated,
 		?string $wp_cli_root
 	): array {
-		$subcommands = $command->get_subcommands();
-		$best_origin = null;
-		$best_pkg    = null;
+		$subcommands        = $command->get_subcommands();
+		$best_origin        = null;
+		$best_pkg           = null;
+		$inspected_children = 0;
 
 		if ( is_array( $subcommands ) ) {
 			foreach ( $subcommands as $subcommand ) {
@@ -99,6 +100,7 @@ final class CommandInspector {
 					continue;
 				}
 
+				++$inspected_children;
 				$child = self::inspect( $subcommand, $wp_cli_root );
 				if ( CoreCommands::ORIGIN_BUNDLED === $child['origin'] ) {
 					return [
@@ -123,8 +125,24 @@ final class CommandInspector {
 			];
 		}
 
-		$full_path       = self::resolve_command_path( $command );
-		$fallback_origin = CoreCommands::fallback_origin( '' !== $full_path ? $full_path : $command->get_name() );
+		if ( $inspected_children > 0 ) {
+			return [
+				'origin'        => CoreCommands::ORIGIN_CUSTOM,
+				'package'       => null,
+				'is_deprecated' => $is_deprecated,
+			];
+		}
+
+		$full_path = self::resolve_command_path( $command );
+		if ( '' === $full_path || str_contains( $full_path, ' ' ) ) {
+			return [
+				'origin'        => CoreCommands::ORIGIN_CUSTOM,
+				'package'       => null,
+				'is_deprecated' => $is_deprecated,
+			];
+		}
+
+		$fallback_origin = CoreCommands::fallback_origin( $full_path );
 
 		return [
 			'origin'        => $fallback_origin,

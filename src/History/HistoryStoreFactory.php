@@ -45,4 +45,56 @@ final class HistoryStoreFactory {
 			$config->history_max_events
 		);
 	}
+
+	/**
+	 * Clear local history across any existing storage backends (SQLite and/or JSONL)
+	 * in the configured directory without creating unused backend files.
+	 *
+	 * @param Config $config Active telemetry configuration.
+	 * @return int|false Total number of cleared events, or false if clearing any existing store failed.
+	 */
+	public static function clear_all( Config $config ): int|false {
+		$total  = 0;
+		$failed = false;
+
+		$sqlite  = new SqliteHistoryStore(
+			$config->storage_dir,
+			$config->history_retention_days,
+			$config->history_max_events
+		);
+		$db_path = $sqlite->get_db_path();
+		if ( is_file( $db_path ) ) {
+			if ( SqliteHistoryStore::is_supported() ) {
+				$cleared = $sqlite->clear();
+				if ( false === $cleared ) {
+					$failed = true;
+				} else {
+					$total += $cleared;
+				}
+			} elseif ( ! @unlink( $db_path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cleanup of stale SQLite files when pdo_sqlite is unavailable.
+				$failed = true;
+			} else {
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional WAL/SHM sidecars may not exist.
+				@unlink( $db_path . '-wal' );
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional WAL/SHM sidecars may not exist.
+				@unlink( $db_path . '-shm' );
+			}
+		}
+
+		$jsonl = new JsonlHistoryStore(
+			$config->storage_dir,
+			$config->history_retention_days,
+			$config->history_max_events
+		);
+		if ( is_file( $jsonl->get_file_path() ) ) {
+			$cleared = $jsonl->clear();
+			if ( false === $cleared ) {
+				$failed = true;
+			} else {
+				$total += $cleared;
+			}
+		}
+
+		return $failed ? false : $total;
+	}
 }

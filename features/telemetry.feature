@@ -139,7 +139,7 @@ Feature: Manage and record anonymous WP-CLI telemetry
     When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/local-only wp telemetry log --format=json`
     Then STDOUT should contain:
       """
-      "sent": false
+      "delivery_status": "local_only"
       """
     And STDOUT should contain:
       """
@@ -183,14 +183,20 @@ Feature: Manage and record anonymous WP-CLI telemetry
       {
         "driver": "jsonl",
         "total_runs": 1,
-        "sent_runs": 0
+        "delivery": {
+          "sent": 0,
+          "queued": 0,
+          "file": 0,
+          "local_only": 1,
+          "failed": 0
+        }
       }
       """
 
-    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/jsonl-state WP_CLI_TELEMETRY_HISTORY_DRIVER=jsonl wp telemetry log --command=cli --fields=command,origin,outcome,sent`
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/jsonl-state WP_CLI_TELEMETRY_HISTORY_DRIVER=jsonl wp telemetry log --command=cli --fields=command,origin,outcome,delivery`
     Then STDOUT should be a table containing rows:
-      | command     | origin  | outcome | sent |
-      | cli version | bundled | success | no   |
+      | command     | origin  | outcome | delivery   |
+      | cli version | bundled | success | local_only |
 
   Scenario: Record WordPress command without leaking argument values
     Given a WP install

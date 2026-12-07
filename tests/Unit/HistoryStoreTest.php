@@ -47,14 +47,14 @@ final class HistoryStoreTest extends TestCase {
 	public function test_history_stores_enforce_max_events_cap(): void {
 		$jsonl = new JsonlHistoryStore( $this->temp_dir . '/cap-jsonl', 90, 3 );
 		for ( $i = 1; $i <= 5; $i++ ) {
-			$this->assertTrue( $jsonl->record( $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, $i * 10 ), false ) );
+			$this->assertTrue( $jsonl->record( $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, $i * 10 ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
 		}
 		$this->assertSame( 3, $jsonl->count() );
 
 		if ( SqliteHistoryStore::is_supported() ) {
 			$sqlite = new SqliteHistoryStore( $this->temp_dir . '/cap-sqlite', 90, 3 );
 			for ( $i = 1; $i <= 5; $i++ ) {
-				$this->assertTrue( $sqlite->record( $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, $i * 10 ), false ) );
+				$this->assertTrue( $sqlite->record( $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, $i * 10 ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
 			}
 			$this->assertSame( 3, $sqlite->count() );
 		}
@@ -90,22 +90,62 @@ final class HistoryStoreTest extends TestCase {
 		$older_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - 60 );
 
 		// Append newer first, then older second (simulating concurrent processes finishing out of order).
-		$this->assertTrue( $store->record( Event::from_array( $newer_arr ), false ) );
-		$this->assertTrue( $store->record( Event::from_array( $older_arr ), false ) );
+		$this->assertTrue( $store->record( Event::from_array( $newer_arr ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
+		$this->assertTrue( $store->record( Event::from_array( $older_arr ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
 
 		$recent = $store->recent( 1 );
 		$this->assertCount( 1, $recent );
 		$this->assertSame( 'plugin list', $recent[0]['command_name'] );
 	}
 
+	public function test_jsonl_evicts_oldest_event_by_timestamp_when_full(): void {
+		$store = new JsonlHistoryStore( $this->temp_dir . '/jsonl-cap', 90, 1 );
+
+		$newer_arr              = $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, 50 )->to_array();
+		$newer_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - 10 );
+
+		$older_arr              = $this->make_event( 'core version', CoreCommands::ORIGIN_BUNDLED, 50 )->to_array();
+		$older_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - 60 );
+
+		$this->assertTrue( $store->record( Event::from_array( $newer_arr ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
+		$this->assertTrue( $store->record( Event::from_array( $older_arr ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
+
+		$recent = $store->recent( 5 );
+		$this->assertCount( 1, $recent );
+		$this->assertSame( 'plugin list', $recent[0]['command_name'] );
+	}
+
+	public function test_factory_clear_all_clears_both_sqlite_and_jsonl_history(): void {
+		$dir    = $this->temp_dir . '/multi-driver';
+		$jsonl  = new JsonlHistoryStore( $dir );
+		$sqlite = new SqliteHistoryStore( $dir );
+
+		$this->assertTrue( $jsonl->record( $this->make_event( 'cli version', CoreCommands::ORIGIN_BUNDLED, 10 ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
+		$expected = 1;
+
+		if ( SqliteHistoryStore::is_supported() ) {
+			$this->assertTrue( $sqlite->record( $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, 20 ), \WP_CLI\Telemetry\Dispatcher::STATUS_SENT ) );
+			++$expected;
+		}
+
+		$config  = Config::from_sources( [ 'history_driver' => 'auto' ], [], [], $dir );
+		$cleared = HistoryStoreFactory::clear_all( $config );
+
+		$this->assertSame( $expected, $cleared );
+		$this->assertSame( 0, $jsonl->count() );
+		if ( SqliteHistoryStore::is_supported() ) {
+			$this->assertSame( 0, $sqlite->count() );
+		}
+	}
+
 	private function assert_store_behavior( HistoryStoreInterface $store ): void {
 		$this->assertSame( 0, $store->count() );
 		$this->assertSame( [], $store->recent() );
 
-		$this->assertTrue( $store->record( $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, 100, 'success', [ 'format' ] ), true ) );
-		$this->assertTrue( $store->record( $this->make_event( 'plugin install', CoreCommands::ORIGIN_BUNDLED, 300, 'success', [ 'activate', 'format' ] ), true ) );
-		$this->assertTrue( $store->record( $this->make_event( 'doctor check', CoreCommands::ORIGIN_OFFICIAL_PACKAGE, 500, 'error', [ 'all' ] ), false ) );
-		$this->assertTrue( $store->record( $this->make_event( 'custom', CoreCommands::ORIGIN_CUSTOM, 200, 'success', [] ), false ) );
+		$this->assertTrue( $store->record( $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, 100, 'success', [ 'format' ] ), \WP_CLI\Telemetry\Dispatcher::STATUS_SENT ) );
+		$this->assertTrue( $store->record( $this->make_event( 'plugin install', CoreCommands::ORIGIN_BUNDLED, 300, 'success', [ 'activate', 'format' ] ), \WP_CLI\Telemetry\Dispatcher::STATUS_QUEUED ) );
+		$this->assertTrue( $store->record( $this->make_event( 'doctor check', CoreCommands::ORIGIN_OFFICIAL_PACKAGE, 500, 'error', [ 'all' ] ), \WP_CLI\Telemetry\Dispatcher::STATUS_FILE ) );
+		$this->assertTrue( $store->record( $this->make_event( 'custom', CoreCommands::ORIGIN_CUSTOM, 200, 'success', [] ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
 
 		$this->assertSame( 4, $store->count() );
 
@@ -121,7 +161,11 @@ final class HistoryStoreTest extends TestCase {
 		// Summary aggregates counts, percentiles, origins, top commands, and top flags.
 		$summary = $store->summarize( 30, 5 );
 		$this->assertSame( 4, $summary['total_runs'] );
-		$this->assertSame( 2, $summary['sent_runs'] );
+		$this->assertSame( 1, $summary['delivery'][ \WP_CLI\Telemetry\Dispatcher::STATUS_SENT ] );
+		$this->assertSame( 1, $summary['delivery'][ \WP_CLI\Telemetry\Dispatcher::STATUS_QUEUED ] );
+		$this->assertSame( 1, $summary['delivery'][ \WP_CLI\Telemetry\Dispatcher::STATUS_FILE ] );
+		$this->assertSame( 1, $summary['delivery'][ \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ] );
+		$this->assertSame( 0, $summary['delivery'][ \WP_CLI\Telemetry\Dispatcher::STATUS_FAILED ] );
 		$this->assertSame( 3, $summary['success_runs'] );
 		$this->assertSame( 1, $summary['error_runs'] );
 		$this->assertSame( 75.0, $summary['success_rate'] );

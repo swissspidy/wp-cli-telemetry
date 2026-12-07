@@ -11,6 +11,7 @@ namespace WP_CLI\Telemetry\History;
 
 use PDO;
 use WP_CLI\Telemetry\Config;
+use WP_CLI\Telemetry\Dispatcher;
 use WP_CLI\Telemetry\Event;
 
 /**
@@ -74,11 +75,15 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 	/**
 	 * Record an anonymized event in SQLite and prune old entries.
 	 *
-	 * @param Event $event Anonymized telemetry event.
-	 * @param bool  $sent  Whether the event was also sent upstream.
+	 * @param Event  $event           Anonymized telemetry event.
+	 * @param string $delivery_status Per-event delivery status (`Dispatcher::STATUS_*`).
 	 * @return bool
 	 */
-	public function record( Event $event, bool $sent ): bool {
+	public function record( Event $event, string $delivery_status = Dispatcher::STATUS_LOCAL_ONLY ): bool {
+		$status = in_array( $delivery_status, Dispatcher::DELIVERY_STATUSES, true )
+			? $delivery_status
+			: Dispatcher::STATUS_LOCAL_ONLY;
+
 		try {
 			$pdo          = $this->connect();
 			$payload_json = json_encode( $event->to_array(), JSON_UNESCAPED_SLASHES );
@@ -109,6 +114,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 						php_minor_version,
 						wp_version,
 						sent,
+						delivery_status,
 						payload_json
 					) VALUES (
 						:event_id,
@@ -126,6 +132,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 						:php_minor_version,
 						:wp_version,
 						:sent,
+						:delivery_status,
 						:payload_json
 					)'
 				);
@@ -146,7 +153,8 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 						':failure_category'  => $event->command['failure_category'],
 						':php_minor_version' => $event->environment['php_minor_version'],
 						':wp_version'        => $event->wordpress['version'],
-						':sent'              => $sent ? 1 : 0,
+						':sent'              => Dispatcher::STATUS_SENT === $status ? 1 : 0,
+						':delivery_status'   => $status,
 						':payload_json'      => $payload_json,
 					]
 				);
@@ -346,9 +354,11 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 				php_minor_version TEXT NOT NULL,
 				wp_version TEXT NULL,
 				sent INTEGER NOT NULL DEFAULT 0,
+				delivery_status TEXT NOT NULL DEFAULT \'local_only\',
 				payload_json TEXT NOT NULL
 			)'
 		);
+		$this->ensure_delivery_status_column( $pdo );
 		$pdo->exec( 'CREATE INDEX IF NOT EXISTS idx_telemetry_recorded_at ON telemetry_events (recorded_at)' );
 		$pdo->exec( 'CREATE INDEX IF NOT EXISTS idx_telemetry_command_name ON telemetry_events (command_name)' );
 
@@ -359,6 +369,28 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 		$this->pdo = $pdo;
 
 		return $pdo;
+	}
+
+	/**
+	 * Ensure pre-existing SQLite databases have the `delivery_status` column.
+	 *
+	 * @param PDO $pdo Active PDO connection.
+	 * @return void
+	 */
+	private function ensure_delivery_status_column( PDO $pdo ): void {
+		$stmt = $pdo->query( 'PRAGMA table_info(telemetry_events)' );
+		if ( false === $stmt ) {
+			return;
+		}
+
+		foreach ( $stmt->fetchAll( PDO::FETCH_ASSOC ) as $column ) {
+			if ( is_array( $column ) && isset( $column['name'] ) && 'delivery_status' === $column['name'] ) {
+				return;
+			}
+		}
+
+		$pdo->exec( "ALTER TABLE telemetry_events ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'local_only'" );
+		$pdo->exec( "UPDATE telemetry_events SET delivery_status = 'sent' WHERE sent = 1" );
 	}
 
 	/**
@@ -376,7 +408,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 		$cap_stmt = $pdo->prepare(
 			'DELETE FROM telemetry_events
 			 WHERE id NOT IN (
-				SELECT id FROM telemetry_events ORDER BY recorded_at DESC, id DESC LIMIT :max_events
+				SELECT id FROM telemetry_events ORDER BY recorded_at DESC, timestamp DESC, id DESC LIMIT :max_events
 			 )'
 		);
 		$cap_stmt->bindValue( ':max_events', $this->max_events, PDO::PARAM_INT );
@@ -411,6 +443,10 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			}
 		}
 
+		$delivery_status = isset( $row['delivery_status'] ) && is_string( $row['delivery_status'] ) && in_array( $row['delivery_status'], Dispatcher::DELIVERY_STATUSES, true )
+			? $row['delivery_status']
+			: ( ! empty( $row['sent'] ) ? Dispatcher::STATUS_SENT : Dispatcher::STATUS_LOCAL_ONLY );
+
 		return [
 			'event_id'          => isset( $row['event_id'] ) && is_string( $row['event_id'] ) ? $row['event_id'] : '',
 			'timestamp'         => isset( $row['timestamp'] ) && is_string( $row['timestamp'] ) ? $row['timestamp'] : '',
@@ -426,7 +462,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			'failure_category'  => isset( $row['failure_category'] ) && is_string( $row['failure_category'] ) ? $row['failure_category'] : 'none',
 			'php_minor_version' => isset( $row['php_minor_version'] ) && is_string( $row['php_minor_version'] ) ? $row['php_minor_version'] : 'unknown',
 			'wp_version'        => isset( $row['wp_version'] ) && is_string( $row['wp_version'] ) ? $row['wp_version'] : null,
-			'sent'              => ! empty( $row['sent'] ),
+			'delivery_status'   => $delivery_status,
 			'event'             => $event,
 		];
 	}

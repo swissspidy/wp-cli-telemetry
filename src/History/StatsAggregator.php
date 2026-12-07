@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace WP_CLI\Telemetry\History;
 
 use WP_CLI\Telemetry\CoreCommands;
+use WP_CLI\Telemetry\Dispatcher;
 
 /**
  * Computes summary metrics, percentiles, and top command/flag rankings from HistoryRecord lists.
@@ -38,12 +39,20 @@ final class StatsAggregator {
 			CoreCommands::ORIGIN_CUSTOM           => 0,
 		];
 
+		$delivery = [
+			Dispatcher::STATUS_SENT       => 0,
+			Dispatcher::STATUS_QUEUED     => 0,
+			Dispatcher::STATUS_FILE       => 0,
+			Dispatcher::STATUS_LOCAL_ONLY => 0,
+			Dispatcher::STATUS_FAILED     => 0,
+		];
+
 		if ( 0 === $total ) {
 			return [
 				'driver'             => $driver,
 				'days'               => $days,
 				'total_runs'         => 0,
-				'sent_runs'          => 0,
+				'delivery'           => $delivery,
 				'success_runs'       => 0,
 				'error_runs'         => 0,
 				'success_rate'       => 0.0,
@@ -59,7 +68,6 @@ final class StatsAggregator {
 			];
 		}
 
-		$sent_runs     = 0;
 		$success_runs  = 0;
 		$error_runs    = 0;
 		$durations     = [];
@@ -70,9 +78,8 @@ final class StatsAggregator {
 		$wp_versions   = [];
 
 		foreach ( $records as $record ) {
-			if ( $record['sent'] ) {
-				++$sent_runs;
-			}
+			$status              = $record['delivery_status'];
+			$delivery[ $status ] = ( $delivery[ $status ] ?? 0 ) + 1;
 
 			if ( 'success' === $record['outcome'] ) {
 				++$success_runs;
@@ -161,7 +168,7 @@ final class StatsAggregator {
 			'driver'             => $driver,
 			'days'               => $days,
 			'total_runs'         => $total,
-			'sent_runs'          => $sent_runs,
+			'delivery'           => $delivery,
 			'success_runs'       => $success_runs,
 			'error_runs'         => $error_runs,
 			'success_rate'       => $success_rate,

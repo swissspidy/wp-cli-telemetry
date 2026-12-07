@@ -9,6 +9,7 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\History;
 
+use WP_CLI\Telemetry\Dispatcher;
 use WP_CLI\Telemetry\Event;
 
 /**
@@ -30,14 +31,14 @@ use WP_CLI\Telemetry\Event;
  *     failure_category: string,
  *     php_minor_version: string,
  *     wp_version: string|null,
- *     sent: bool,
+ *     delivery_status: string,
  *     event: array<string, mixed>,
  * }
  * @phpstan-type StatsSummary array{
  *     driver: string,
  *     days: int,
  *     total_runs: int,
- *     sent_runs: int,
+ *     delivery: array<string, int>,
  *     success_runs: int,
  *     error_runs: int,
  *     success_rate: float,
@@ -64,11 +65,11 @@ interface HistoryStoreInterface {
 	/**
 	 * Record a single anonymized event in local history.
 	 *
-	 * @param Event $event Anonymized telemetry event.
-	 * @param bool  $sent  Whether the event was also dispatched to an upstream transport.
+	 * @param Event  $event           Anonymized telemetry event.
+	 * @param string $delivery_status Per-event delivery status (`Dispatcher::STATUS_*`).
 	 * @return bool
 	 */
-	public function record( Event $event, bool $sent ): bool;
+	public function record( Event $event, string $delivery_status = Dispatcher::STATUS_LOCAL_ONLY ): bool;
 
 	/**
 	 * Fetch recent history records in reverse chronological order.

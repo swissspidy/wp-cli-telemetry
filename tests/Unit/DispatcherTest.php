@@ -139,13 +139,67 @@ final class DispatcherTest extends TestCase {
 			$this->temp_dir
 		);
 
-		$dispatcher->dispatch( $this->make_event( $storage ), $config );
+		$status = $dispatcher->dispatch( $this->make_event( $storage ), $config );
 
+		$this->assertSame( Dispatcher::STATUS_FILE, $status );
 		$this->assertSame( 0, $storage->get_queue_count() );
 		$this->assertFileExists( $output_file );
 		$lines = file( $output_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
 		$this->assertIsArray( $lines );
 		$this->assertCount( 1, $lines );
+	}
+
+	public function test_programmatic_transport_override_runs_in_process_even_with_null_transport_and_async_mode(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
+		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$dispatcher = new Dispatcher( $storage, $transport );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'null',
+				'mode'      => 'async',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$status = $dispatcher->dispatch( $this->make_event( $storage ), $config );
+
+		$this->assertSame( Dispatcher::STATUS_SENT, $status );
+		$this->assertCount( 1, $http->requests );
+		$this->assertSame( 0, $storage->get_queue_count() );
+	}
+
+	public function test_sync_dispatch_returns_queued_when_flush_lock_is_held(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
+		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$dispatcher = new Dispatcher( $storage, $transport );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'otlp',
+				'endpoint'  => 'https://otlp.example.com',
+				'mode'      => 'sync',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$lock = $storage->acquire_flush_lock();
+		$this->assertNotNull( $lock );
+
+		try {
+			$status = $dispatcher->dispatch( $this->make_event( $storage ), $config );
+			$this->assertSame( Dispatcher::STATUS_QUEUED, $status );
+			$this->assertCount( 0, $http->requests );
+			$this->assertSame( 1, $storage->get_queue_count() );
+		} finally {
+			$storage->release_flush_lock( $lock );
+		}
 	}
 
 	private function make_event( Storage $storage ): Event {

@@ -6,7 +6,7 @@
 
 - **Opt-in by installation:** Telemetry only runs if you explicitly install this package (e.g. via `wp package install`). Uninstalling the package completely removes all telemetry code.
 - **Local-only by default without an endpoint:** Until an OTLP endpoint is configured, no network requests are sent—events are recorded only in your local rolling history store (`~/.wp-cli/telemetry/history.sqlite` or `history.jsonl`, mode `0600`) so you can inspect `wp telemetry stats` and `wp telemetry log`.
-- **Standard environment opt-outs:** Setting `DO_NOT_TRACK=1` (per [donottrack.sh](https://donottrack.sh/)) or `WP_CLI_TELEMETRY_DISABLED=1` immediately disables both upstream export and local recording.
+- **Standard environment opt-outs:** Setting `DO_NOT_TRACK=1` (per [donottrack.sh](https://donottrack.sh/)) or `WP_CLI_TELEMETRY_DISABLED=1` immediately disables upstream export, local recording, and manual `wp telemetry flush` / `wp telemetry test` sends.
 - **Per-project or global opt-out:** Set `telemetry: { enabled: false }` in `wp-cli.yml` or `~/.wp-cli/config.yml`, or run `wp telemetry disable`.
 - **Full transparency:** Run `wp telemetry preview --wire` to inspect the exact OTLP/HTTP JSON payload before sending anything, or `wp telemetry log` to audit recent anonymized events stored locally.
 - **Anonymous identifier rotation:** Run `wp telemetry reset-id` to generate a new random UUIDv4 client ID at any time.

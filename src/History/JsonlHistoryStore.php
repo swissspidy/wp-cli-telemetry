@@ -10,6 +10,7 @@ declare( strict_types=1 );
 namespace WP_CLI\Telemetry\History;
 
 use WP_CLI\Telemetry\Config;
+use WP_CLI\Telemetry\Dispatcher;
 use WP_CLI\Telemetry\Event;
 
 /**
@@ -67,23 +68,28 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	/**
 	 * Append an anonymized event to `history.jsonl` and prune old/excess entries atomically.
 	 *
-	 * Writes to a sibling temporary file, verifies complete write and flush, and atomically
-	 * renames into place under an exclusive lock on `history.jsonl.lock` so the existing
-	 * history is preserved if disk writes fail.
+	 * Writes to a sibling temporary file (restricted to 0600 before writing), verifies complete
+	 * write and flush, and atomically renames into place under an exclusive lock on
+	 * `history.jsonl.lock` so existing history is preserved if reads or writes fail.
 	 *
-	 * @param Event $event Anonymized telemetry event.
-	 * @param bool  $sent  Whether the event was also dispatched upstream.
+	 * @param Event  $event           Anonymized telemetry event.
+	 * @param string $delivery_status Per-event delivery status (`Dispatcher::STATUS_*`).
 	 * @return bool
 	 */
-	public function record( Event $event, bool $sent ): bool {
+	public function record( Event $event, string $delivery_status = Dispatcher::STATUS_LOCAL_ONLY ): bool {
 		if ( ! is_dir( $this->directory ) && ! @mkdir( $this->directory, 0700, true ) && ! is_dir( $this->directory ) ) {
 			return false;
 		}
 
+		$status      = in_array( $delivery_status, Dispatcher::DELIVERY_STATUSES, true )
+			? $delivery_status
+			: Dispatcher::STATUS_LOCAL_ONLY;
+		$recorded_at = $this->timestamp_to_unix( $event->timestamp );
+
 		$record = [
 			'event_id'          => $event->event_id,
 			'timestamp'         => $event->timestamp,
-			'recorded_at'       => $this->timestamp_to_unix( $event->timestamp ),
+			'recorded_at'       => $recorded_at,
 			'command_name'      => $event->command['name'],
 			'command_root'      => $event->command['root'],
 			'command_origin'    => $event->command['origin'],
@@ -95,7 +101,7 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 			'failure_category'  => $event->command['failure_category'],
 			'php_minor_version' => $event->environment['php_minor_version'],
 			'wp_version'        => $event->wordpress['version'],
-			'sent'              => $sent,
+			'delivery_status'   => $status,
 			'event'             => $event->to_array(),
 		];
 
@@ -116,12 +122,24 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 
 			@chmod( $this->get_lock_path(), 0600 );
 
-			$path     = $this->get_file_path();
-			$cutoff   = time() - ( $this->retention_days * 86400 );
-			$existing = is_file( $path ) && is_readable( $path ) ? @file_get_contents( $path ) : false;
-			$lines    = [];
+			$path = $this->get_file_path();
+			clearstatcache( true, $path );
 
-			if ( is_string( $existing ) && '' !== trim( $existing ) ) {
+			$existing = '';
+			if ( is_file( $path ) ) {
+				$raw_existing = @file_get_contents( $path );
+				if ( false === $raw_existing ) {
+					// Do not overwrite an existing history file when it cannot be read.
+					return false;
+				}
+				$existing = $raw_existing;
+			}
+
+			$cutoff  = time() - ( $this->retention_days * 86400 );
+			$entries = [];
+			$index   = 0;
+
+			if ( '' !== trim( $existing ) ) {
 				foreach ( explode( "\n", trim( $existing ) ) as $line ) {
 					$trimmed = trim( $line );
 					if ( '' === $trimmed ) {
@@ -131,21 +149,53 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 					if ( ! is_array( $decoded ) ) {
 						continue;
 					}
-					$recorded_at = isset( $decoded['recorded_at'] ) && is_numeric( $decoded['recorded_at'] )
+					$entry_recorded_at = isset( $decoded['recorded_at'] ) && is_numeric( $decoded['recorded_at'] )
 						? (int) $decoded['recorded_at']
 						: 0;
-					if ( $recorded_at >= $cutoff ) {
-						$lines[] = $trimmed;
+					$entry_timestamp   = isset( $decoded['timestamp'] ) && is_string( $decoded['timestamp'] )
+						? $decoded['timestamp']
+						: '';
+					if ( $entry_recorded_at >= $cutoff ) {
+						$entries[] = [
+							'recorded_at' => $entry_recorded_at,
+							'timestamp'   => $entry_timestamp,
+							'index'       => $index++,
+							'line'        => $trimmed,
+						];
 					}
 				}
 			}
 
-			$lines[] = $encoded;
+			$entries[] = [
+				'recorded_at' => $recorded_at,
+				'timestamp'   => $event->timestamp,
+				'index'       => $index,
+				'line'        => $encoded,
+			];
 
-			if ( count( $lines ) > $this->max_events ) {
-				$lines = array_slice( $lines, -$this->max_events );
+			if ( count( $entries ) > $this->max_events ) {
+				// Evict oldest events using the same timestamp ordering and tie-breaker as recent().
+				usort(
+					$entries,
+					static function ( array $a, array $b ): int {
+						$cmp = $b['recorded_at'] <=> $a['recorded_at'];
+						if ( 0 !== $cmp ) {
+							return $cmp;
+						}
+
+						$ts_cmp = strcmp( $b['timestamp'], $a['timestamp'] );
+						if ( 0 !== $ts_cmp ) {
+							return $ts_cmp;
+						}
+
+						return $b['index'] <=> $a['index'];
+					}
+				);
+
+				$entries = array_reverse( array_slice( $entries, 0, $this->max_events ) );
 			}
 
+			$lines    = array_map( static fn ( array $entry ): string => $entry['line'], $entries );
 			$payload  = implode( "\n", $lines ) . "\n";
 			$tmp_path = $path . '.tmp.' . bin2hex( random_bytes( 6 ) );
 
@@ -298,6 +348,9 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 			return false;
 		}
 
+		// Restrict permissions before writing any payload bytes.
+		@chmod( $tmp_path, 0600 );
+
 		$written = false;
 		$flushed = false;
 
@@ -316,8 +369,6 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 			@unlink( $tmp_path );
 			return false;
 		}
-
-		@chmod( $tmp_path, 0600 );
 
 		if ( ! @rename( $tmp_path, $dest_path ) ) {
 			@unlink( $tmp_path );
@@ -414,6 +465,10 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 			$event         = $decoded_event;
 		}
 
+		$delivery_status = isset( $raw['delivery_status'] ) && is_string( $raw['delivery_status'] ) && in_array( $raw['delivery_status'], Dispatcher::DELIVERY_STATUSES, true )
+			? $raw['delivery_status']
+			: ( ! empty( $raw['sent'] ) ? Dispatcher::STATUS_SENT : Dispatcher::STATUS_LOCAL_ONLY );
+
 		return [
 			'event_id'          => isset( $raw['event_id'] ) && is_string( $raw['event_id'] ) ? $raw['event_id'] : '',
 			'timestamp'         => isset( $raw['timestamp'] ) && is_string( $raw['timestamp'] ) ? $raw['timestamp'] : '',
@@ -429,7 +484,7 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 			'failure_category'  => isset( $raw['failure_category'] ) && is_string( $raw['failure_category'] ) ? $raw['failure_category'] : 'none',
 			'php_minor_version' => isset( $raw['php_minor_version'] ) && is_string( $raw['php_minor_version'] ) ? $raw['php_minor_version'] : 'unknown',
 			'wp_version'        => isset( $raw['wp_version'] ) && is_string( $raw['wp_version'] ) ? $raw['wp_version'] : null,
-			'sent'              => ! empty( $raw['sent'] ),
+			'delivery_status'   => $delivery_status,
 			'event'             => $event,
 		];
 	}

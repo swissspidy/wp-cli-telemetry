@@ -548,13 +548,20 @@ final class Telemetry {
 				]
 			);
 
-			$dispatched = false;
+			$delivery_status = Dispatcher::STATUS_LOCAL_ONLY;
 			if ( $will_deliver ) {
-				$dispatched = $this->create_dispatcher( $config )->dispatch( $event, $config );
+				try {
+					$delivery_status = $this->create_dispatcher( $config )->dispatch( $event, $config );
+				} catch ( \Throwable $e ) {
+					$delivery_status = Dispatcher::STATUS_FAILED;
+					if ( class_exists( 'WP_CLI' ) ) {
+						WP_CLI::debug( 'Telemetry delivery error: ' . $e->getMessage(), 'telemetry' );
+					}
+				}
 			}
 
 			if ( $config->local_history ) {
-				$this->create_history_store( $config )->record( $event, $dispatched );
+				$this->create_history_store( $config )->record( $event, $delivery_status );
 			}
 		} catch ( \Throwable $e ) {
 			if ( class_exists( 'WP_CLI' ) ) {

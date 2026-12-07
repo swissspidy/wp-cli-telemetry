@@ -142,6 +142,21 @@ final class CommandInspectorTest extends TestCase {
 		$info = CommandInspector::inspect( $plugin );
 		$this->assertSame( CoreCommands::ORIGIN_CUSTOM, $info['origin'] );
 		$this->assertNull( $info['package'] );
+
+		// Custom composite nested under a bundled root (`wp plugin agency`) must also remain custom.
+		$core_plugin   = new \WP_CLI\Dispatcher\CompositeCommand( $root, 'plugin', new \WP_CLI\DocParser( '' ) );
+		$plugin_agency = new \WP_CLI\Dispatcher\CompositeCommand( $core_plugin, 'agency', new \WP_CLI\DocParser( '' ) );
+		$custom_sub    = new \WP_CLI\Dispatcher\Subcommand(
+			$plugin_agency,
+			'deploy',
+			new \WP_CLI\DocParser( '' ),
+			static function (): void {}
+		);
+		$plugin_agency->add_subcommand( 'deploy', $custom_sub );
+
+		$nested_info = CommandInspector::inspect( $plugin_agency );
+		$this->assertSame( CoreCommands::ORIGIN_CUSTOM, $nested_info['origin'] );
+		$this->assertNull( $nested_info['package'] );
 	}
 
 	private function remove_directory( string $dir ): void {
