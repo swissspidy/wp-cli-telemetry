@@ -26,7 +26,7 @@ if ( '' === $wp_cli_telemetry_storage_dir || ! is_dir( $wp_cli_telemetry_storage
 spl_autoload_register(
 	static function ( string $class_name ): void {
 		$prefix = 'WP_CLI\\Telemetry\\';
-		if ( ! str_starts_with( $class_name, $prefix ) ) {
+		if ( 0 !== strpos( $class_name, $prefix ) ) {
 			return;
 		}
 
@@ -90,7 +90,7 @@ try {
 	);
 	$wp_cli_telemetry_dispatcher = new \WP_CLI\Telemetry\Dispatcher( $wp_cli_telemetry_storage );
 	$wp_cli_telemetry_dispatcher->flush_now( $wp_cli_telemetry_config );
-} catch ( \Throwable ) {
+} catch ( \Throwable $e ) {
 	// Never emit unhandled exceptions from background telemetry worker.
 	exit( 0 );
 }

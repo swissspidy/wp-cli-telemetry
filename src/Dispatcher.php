@@ -39,6 +39,34 @@ final class Dispatcher {
 	];
 
 	/**
+	 * Local queue and lock storage.
+	 *
+	 * @var Storage
+	 */
+	private $storage;
+
+	/**
+	 * Optional explicit transport override.
+	 *
+	 * @var TransportInterface|null
+	 */
+	private $transport;
+
+	/**
+	 * Optional path to bin/flush.php.
+	 *
+	 * @var string|null
+	 */
+	private $worker_script;
+
+	/**
+	 * Optional PHP CLI binary path.
+	 *
+	 * @var string|null
+	 */
+	private $php_binary;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param Storage                 $storage        Local queue and lock storage.
@@ -47,11 +75,16 @@ final class Dispatcher {
 	 * @param string|null             $php_binary     Optional PHP CLI binary path.
 	 */
 	public function __construct(
-		private Storage $storage,
-		private ?TransportInterface $transport = null,
-		private ?string $worker_script = null,
-		private ?string $php_binary = null
-	) {}
+		Storage $storage,
+		?TransportInterface $transport = null,
+		?string $worker_script = null,
+		?string $php_binary = null
+	) {
+		$this->storage       = $storage;
+		$this->transport     = $transport;
+		$this->worker_script = $worker_script;
+		$this->php_binary    = $php_binary;
+	}
 
 	/**
 	 * Dispatch a single event according to the configured delivery mode.

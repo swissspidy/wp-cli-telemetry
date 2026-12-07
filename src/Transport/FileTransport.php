@@ -18,13 +18,20 @@ use WP_CLI\Telemetry\Event;
 final class FileTransport implements TransportInterface {
 
 	/**
+	 * Absolute path to the JSONL output file.
+	 *
+	 * @var string
+	 */
+	private $file_path;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param string $file_path Absolute path to the JSONL output file.
 	 */
-	public function __construct(
-		private string $file_path
-	) {}
+	public function __construct( string $file_path ) {
+		$this->file_path = $file_path;
+	}
 
 	/**
 	 * Return transport name.
@@ -82,7 +89,9 @@ final class FileTransport implements TransportInterface {
 		return [
 			'file_path' => $this->file_path,
 			'events'    => array_map(
-				static fn ( Event $event ): array => $event->to_array(),
+				static function ( Event $event ): array {
+					return $event->to_array();
+				},
 				$events
 			),
 		];

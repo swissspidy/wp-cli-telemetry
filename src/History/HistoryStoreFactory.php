@@ -25,11 +25,7 @@ final class HistoryStoreFactory {
 	 * @return HistoryStoreInterface
 	 */
 	public static function create( Config $config ): HistoryStoreInterface {
-		$use_sqlite = match ( $config->history_driver ) {
-			Config::HISTORY_DRIVER_JSONL  => false,
-			Config::HISTORY_DRIVER_SQLITE => SqliteHistoryStore::is_supported(),
-			default                       => SqliteHistoryStore::is_supported(),
-		};
+		$use_sqlite = Config::HISTORY_DRIVER_JSONL !== $config->history_driver && SqliteHistoryStore::is_supported();
 
 		if ( $use_sqlite ) {
 			return new SqliteHistoryStore(
@@ -53,7 +49,7 @@ final class HistoryStoreFactory {
 	 * @param Config $config Active telemetry configuration.
 	 * @return int|false Total number of cleared events, or false if clearing any existing store failed.
 	 */
-	public static function clear_all( Config $config ): int|false {
+	public static function clear_all( Config $config ) {
 		$total  = 0;
 		$failed = false;
 

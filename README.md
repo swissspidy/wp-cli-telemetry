@@ -15,7 +15,7 @@ Installing this WP-CLI package lets users:
 
 ### Requirements
 
-- PHP `>= 8.0`
+- PHP `>= 7.2.24`
 - WP-CLI `^3.0`
 - Zero third-party runtime dependencies (`ext-curl` recommended with PHP streams fallback; `ext-pdo_sqlite` recommended for local stats with JSONL fallback)
 

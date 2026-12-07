@@ -221,7 +221,7 @@ final class CoreCommands {
 		$normalized = strtolower( trim( $command_path ) );
 
 		foreach ( self::EXCLUDED_COMMANDS as $excluded ) {
-			if ( $normalized === $excluded || str_starts_with( $normalized, $excluded . ' ' ) ) {
+			if ( $normalized === $excluded || 0 === strpos( $normalized, $excluded . ' ' ) ) {
 				return true;
 			}
 		}
@@ -241,11 +241,8 @@ final class CoreCommands {
 			return '';
 		}
 
-		$space_pos = strpos( $trimmed, ' ' );
-		if ( false === $space_pos ) {
-			return $trimmed;
-		}
+		$parts = explode( ' ', $trimmed, 2 );
 
-		return substr( $trimmed, 0, $space_pos );
+		return $parts[0];
 	}
 }

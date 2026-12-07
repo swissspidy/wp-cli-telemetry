@@ -12,7 +12,8 @@ use WP_CLI\Tests\TestCase;
 
 final class StorageTest extends TestCase {
 
-	private string $temp_dir;
+	/** @var string */
+	private $temp_dir;
 
 	protected function set_up(): void {
 		parent::set_up();
@@ -80,7 +81,15 @@ final class StorageTest extends TestCase {
 
 		$drained = $storage->drain_queue();
 		$this->assertCount( 3, $drained );
-		$this->assertSame( [ 3, 4, 5 ], array_map( static fn ( Event $e ): int => $e->command['positional_arg_count'], $drained ) );
+		$this->assertSame(
+			[ 3, 4, 5 ],
+			array_map(
+				static function ( Event $e ): int {
+					return $e->command['positional_arg_count'];
+				},
+				$drained
+			)
+		);
 		$this->assertSame( 0, $storage->get_queue_count() );
 
 		// Requeue failed events.

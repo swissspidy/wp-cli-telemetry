@@ -15,6 +15,27 @@ namespace WP_CLI\Telemetry\Http;
 final class HttpResponse {
 
 	/**
+	 * HTTP status code (0 on network/transport failure).
+	 *
+	 * @var int
+	 */
+	public $status_code;
+
+	/**
+	 * Response body, if any.
+	 *
+	 * @var string
+	 */
+	public $body;
+
+	/**
+	 * Transport error message, if any.
+	 *
+	 * @var string
+	 */
+	public $error;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param int    $status_code HTTP status code (0 on network/transport failure).
@@ -22,10 +43,14 @@ final class HttpResponse {
 	 * @param string $error       Transport error message, if any.
 	 */
 	public function __construct(
-		public int $status_code,
-		public string $body = '',
-		public string $error = ''
-	) {}
+		int $status_code,
+		string $body = '',
+		string $error = ''
+	) {
+		$this->status_code = $status_code;
+		$this->body        = $body;
+		$this->error       = $error;
+	}
 
 	/**
 	 * Determine whether the HTTP request succeeded with a 2xx status.

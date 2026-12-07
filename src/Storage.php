@@ -22,15 +22,32 @@ final class Storage {
 	private const WORKER_FILENAME      = 'worker-config.json';
 
 	/**
+	 * Storage directory path.
+	 *
+	 * @var string
+	 */
+	private $directory;
+
+	/**
+	 * Maximum number of queued events retained on disk.
+	 *
+	 * @var int
+	 */
+	private $max_queue_size;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param string $directory      Storage directory path.
 	 * @param int    $max_queue_size Maximum number of queued events retained on disk.
 	 */
 	public function __construct(
-		private string $directory,
-		private int $max_queue_size = Config::DEFAULT_MAX_QUEUE_SIZE
-	) {}
+		string $directory,
+		int $max_queue_size = Config::DEFAULT_MAX_QUEUE_SIZE
+	) {
+		$this->directory      = $directory;
+		$this->max_queue_size = $max_queue_size;
+	}
 
 	/**
 	 * Return the storage directory path.
@@ -385,7 +402,14 @@ final class Storage {
 			$existing = stream_get_contents( $fp );
 			$lines    = [];
 			if ( is_string( $existing ) && '' !== trim( $existing ) ) {
-				$lines = array_values( array_filter( explode( "\n", trim( $existing ) ), static fn ( string $line ): bool => '' !== trim( $line ) ) );
+				$lines = array_values(
+					array_filter(
+						explode( "\n", trim( $existing ) ),
+						static function ( string $line ): bool {
+							return '' !== trim( $line );
+						}
+					)
+				);
 			}
 
 			$lines[] = $encoded;
@@ -475,7 +499,7 @@ final class Storage {
 					try {
 						/** @var array<string, mixed> $decoded */
 						$events[] = Event::from_array( $decoded );
-					} catch ( \InvalidArgumentException ) {
+					} catch ( \InvalidArgumentException $e ) {
 						// Skip corrupted lines silently.
 						continue;
 					}
@@ -532,7 +556,14 @@ final class Storage {
 			$existing_raw   = stream_get_contents( $fp );
 			$existing_lines = [];
 			if ( is_string( $existing_raw ) && '' !== trim( $existing_raw ) ) {
-				$existing_lines = array_values( array_filter( explode( "\n", trim( $existing_raw ) ), static fn ( string $line ): bool => '' !== trim( $line ) ) );
+				$existing_lines = array_values(
+					array_filter(
+						explode( "\n", trim( $existing_raw ) ),
+						static function ( string $line ): bool {
+							return '' !== trim( $line );
+						}
+					)
+				);
 			}
 
 			$requeued_lines = [];
@@ -582,7 +613,12 @@ final class Storage {
 			return 0;
 		}
 
-		$lines = array_filter( explode( "\n", trim( $contents ) ), static fn ( string $line ): bool => '' !== trim( $line ) );
+		$lines = array_filter(
+			explode( "\n", trim( $contents ) ),
+			static function ( string $line ): bool {
+				return '' !== trim( $line );
+			}
+		);
 
 		return count( $lines );
 	}
@@ -592,7 +628,7 @@ final class Storage {
 	 *
 	 * @return int|false Number of cleared events, or false if the queue file could not be cleared.
 	 */
-	public function clear_queue(): int|false {
+	public function clear_queue() {
 		$path = $this->get_queue_path();
 		if ( ! is_file( $path ) ) {
 			if ( is_dir( $this->directory ) && ! $this->bump_queue_clear_epoch() ) {
@@ -645,7 +681,7 @@ final class Storage {
 						/** @var array<string, mixed> $decoded */
 						Event::from_array( $decoded );
 						++$cleared;
-					} catch ( \InvalidArgumentException ) {
+					} catch ( \InvalidArgumentException $e ) {
 						continue;
 					}
 				}

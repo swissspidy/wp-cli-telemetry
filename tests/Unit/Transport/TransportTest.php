@@ -18,7 +18,8 @@ use WP_CLI\Tests\TestCase;
 
 final class TransportTest extends TestCase {
 
-	private string $temp_dir;
+	/** @var string */
+	private $temp_dir;
 
 	protected function set_up(): void {
 		parent::set_up();

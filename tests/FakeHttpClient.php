@@ -22,14 +22,14 @@ final class FakeHttpClient implements HttpClientInterface {
 	 *
 	 * @var array<int, array{url: string, body: string, headers: array<string, string>, timeout: float}>
 	 */
-	public array $requests = [];
+	public $requests = [];
 
 	/**
 	 * Queue of responses to return for subsequent requests.
 	 *
 	 * @var array<int, HttpResponse>
 	 */
-	private array $responses;
+	private $responses;
 
 	/**
 	 * Constructor.

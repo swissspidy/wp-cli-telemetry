@@ -74,6 +74,146 @@ final class Config {
 	public const DEFAULT_HISTORY_MAX_EVENTS = 10000;
 
 	/**
+	 * Whether telemetry collection is enabled.
+	 *
+	 * @var bool
+	 */
+	public $enabled;
+
+	/**
+	 * Human-readable reason when disabled.
+	 *
+	 * @var string|null
+	 */
+	public $disabled_reason;
+
+	/**
+	 * Transport identifier (otlp, file, null).
+	 *
+	 * @var string
+	 */
+	public $transport;
+
+	/**
+	 * OTLP endpoint URL or local file path.
+	 *
+	 * @var string
+	 */
+	public $endpoint;
+
+	/**
+	 * Optional bearer token fallback for OTLP.
+	 *
+	 * @var string
+	 */
+	public $api_key;
+
+	/**
+	 * Delivery mode ("async" or "sync").
+	 *
+	 * @var string
+	 */
+	public $mode;
+
+	/**
+	 * Whether to record third-party/custom command names.
+	 *
+	 * @var bool
+	 */
+	public $include_custom_commands;
+
+	/**
+	 * Directory used for config, queue, and local history.
+	 *
+	 * @var string
+	 */
+	public $storage_dir;
+
+	/**
+	 * HTTP timeout in seconds.
+	 *
+	 * @var float
+	 */
+	public $timeout;
+
+	/**
+	 * Minimum seconds between background flushes.
+	 *
+	 * @var int
+	 */
+	public $flush_interval;
+
+	/**
+	 * Maximum events retained in local queue.
+	 *
+	 * @var int
+	 */
+	public $max_queue_size;
+
+	/**
+	 * OTLP signal type ("traces" or "logs").
+	 *
+	 * @var string
+	 */
+	public $otlp_signal;
+
+	/**
+	 * Additional HTTP headers for OTLP requests.
+	 *
+	 * @var array<string, string>
+	 */
+	public $otlp_headers;
+
+	/**
+	 * Whether endpoint came from a signal-specific OTel env var.
+	 *
+	 * @var bool
+	 */
+	public $otlp_endpoint_is_signal_specific;
+
+	/**
+	 * Whether to record anonymized events to local history for stats/audit log.
+	 *
+	 * @var bool
+	 */
+	public $local_history;
+
+	/**
+	 * Local history backend ("auto", "sqlite", or "jsonl").
+	 *
+	 * @var string
+	 */
+	public $history_driver;
+
+	/**
+	 * Number of days to retain local history events.
+	 *
+	 * @var int
+	 */
+	public $history_retention_days;
+
+	/**
+	 * Maximum events retained in local history.
+	 *
+	 * @var int
+	 */
+	public $history_max_events;
+
+	/**
+	 * Custom OpenTelemetry resource attributes (e.g. from OTEL_RESOURCE_ATTRIBUTES).
+	 *
+	 * @var array<string, string>
+	 */
+	public $resource_attributes;
+
+	/**
+	 * Whether explicit user opt-in is required before collecting or sending telemetry.
+	 *
+	 * @var bool
+	 */
+	public $require_opt_in;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param bool                  $enabled                          Whether telemetry collection is enabled.
@@ -98,27 +238,48 @@ final class Config {
 	 * @param bool                  $require_opt_in                   Whether explicit user opt-in is required before collecting or sending telemetry.
 	 */
 	public function __construct(
-		public bool $enabled,
-		public ?string $disabled_reason,
-		public string $transport,
-		public string $endpoint,
-		public string $api_key,
-		public string $mode,
-		public bool $include_custom_commands,
-		public string $storage_dir,
-		public float $timeout = self::DEFAULT_TIMEOUT,
-		public int $flush_interval = self::DEFAULT_FLUSH_INTERVAL,
-		public int $max_queue_size = self::DEFAULT_MAX_QUEUE_SIZE,
-		public string $otlp_signal = self::DEFAULT_OTLP_SIGNAL,
-		public array $otlp_headers = [],
-		public bool $otlp_endpoint_is_signal_specific = false,
-		public bool $local_history = true,
-		public string $history_driver = self::HISTORY_DRIVER_AUTO,
-		public int $history_retention_days = self::DEFAULT_HISTORY_RETENTION_DAYS,
-		public int $history_max_events = self::DEFAULT_HISTORY_MAX_EVENTS,
-		public array $resource_attributes = [],
-		public bool $require_opt_in = false
-	) {}
+		bool $enabled,
+		?string $disabled_reason,
+		string $transport,
+		string $endpoint,
+		string $api_key,
+		string $mode,
+		bool $include_custom_commands,
+		string $storage_dir,
+		float $timeout = self::DEFAULT_TIMEOUT,
+		int $flush_interval = self::DEFAULT_FLUSH_INTERVAL,
+		int $max_queue_size = self::DEFAULT_MAX_QUEUE_SIZE,
+		string $otlp_signal = self::DEFAULT_OTLP_SIGNAL,
+		array $otlp_headers = [],
+		bool $otlp_endpoint_is_signal_specific = false,
+		bool $local_history = true,
+		string $history_driver = self::HISTORY_DRIVER_AUTO,
+		int $history_retention_days = self::DEFAULT_HISTORY_RETENTION_DAYS,
+		int $history_max_events = self::DEFAULT_HISTORY_MAX_EVENTS,
+		array $resource_attributes = [],
+		bool $require_opt_in = false
+	) {
+		$this->enabled                          = $enabled;
+		$this->disabled_reason                  = $disabled_reason;
+		$this->transport                        = $transport;
+		$this->endpoint                         = $endpoint;
+		$this->api_key                          = $api_key;
+		$this->mode                             = $mode;
+		$this->include_custom_commands          = $include_custom_commands;
+		$this->storage_dir                      = $storage_dir;
+		$this->timeout                          = $timeout;
+		$this->flush_interval                   = $flush_interval;
+		$this->max_queue_size                   = $max_queue_size;
+		$this->otlp_signal                      = $otlp_signal;
+		$this->otlp_headers                     = $otlp_headers;
+		$this->otlp_endpoint_is_signal_specific = $otlp_endpoint_is_signal_specific;
+		$this->local_history                    = $local_history;
+		$this->history_driver                   = $history_driver;
+		$this->history_retention_days           = $history_retention_days;
+		$this->history_max_events               = $history_max_events;
+		$this->resource_attributes              = $resource_attributes;
+		$this->require_opt_in                   = $require_opt_in;
+	}
 
 	/**
 	 * Build a Config instance from runtime sources.
@@ -362,12 +523,17 @@ final class Config {
 	 * @return bool
 	 */
 	public function is_transport_configured(): bool {
-		return match ( $this->transport ) {
-			self::TRANSPORT_OTLP => '' !== $this->endpoint,
-			self::TRANSPORT_FILE => true,
-			self::TRANSPORT_NULL => true,
-			default              => false,
-		};
+		switch ( $this->transport ) {
+			case self::TRANSPORT_OTLP:
+				return '' !== $this->endpoint;
+
+			case self::TRANSPORT_FILE:
+			case self::TRANSPORT_NULL:
+				return true;
+
+			default:
+				return false;
+		}
 	}
 
 	/**
@@ -567,7 +733,7 @@ final class Config {
 	 * @param string      $default_val Fallback default.
 	 * @return string
 	 */
-	private static function resolve_string( ?string $env_val, mixed $yaml_val, string $default_val ): string {
+	private static function resolve_string( ?string $env_val, $yaml_val, string $default_val ): string {
 		if ( null !== $env_val && '' !== trim( $env_val ) ) {
 			return trim( $env_val );
 		}
@@ -587,7 +753,7 @@ final class Config {
 	 * @param bool        $default_val Fallback default.
 	 * @return bool
 	 */
-	private static function resolve_bool( ?string $env_val, mixed $yaml_val, bool $default_val ): bool {
+	private static function resolve_bool( ?string $env_val, $yaml_val, bool $default_val ): bool {
 		if ( null !== $env_val && '' !== trim( $env_val ) ) {
 			return self::is_truthy( $env_val );
 		}
@@ -615,7 +781,7 @@ final class Config {
 	 * @param mixed $value Raw config value.
 	 * @return bool
 	 */
-	private static function to_bool( mixed $value ): bool {
+	private static function to_bool( $value ): bool {
 		if ( is_bool( $value ) ) {
 			return $value;
 		}

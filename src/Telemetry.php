@@ -31,175 +31,175 @@ final class Telemetry {
 	 *
 	 * @var self|null
 	 */
-	private static ?self $instance = null;
+	private static $instance = null;
 
 	/**
 	 * Optional custom transport registered programmatically.
 	 *
 	 * @var TransportInterface|null
 	 */
-	private ?TransportInterface $custom_transport = null;
+	private $custom_transport = null;
 
 	/**
 	 * Whether WP-CLI hooks have been registered.
 	 *
 	 * @var bool
 	 */
-	private bool $bootstrapped = false;
+	private $bootstrapped = false;
 
 	/**
 	 * Whether a primary command invocation is currently being recorded.
 	 *
 	 * @var bool
 	 */
-	private bool $recording = false;
+	private $recording = false;
 
 	/**
 	 * Whether WordPress completed loading during this process.
 	 *
 	 * @var bool
 	 */
-	private bool $wp_loaded = false;
+	private $wp_loaded = false;
 
 	/**
 	 * Whether the invoked command reached its `after_invoke` hook cleanly.
 	 *
 	 * @var bool
 	 */
-	private bool $completed_cleanly = false;
+	private $completed_cleanly = false;
 
 	/**
 	 * Whether the command existed in WP-CLI's command tree.
 	 *
 	 * @var bool
 	 */
-	private bool $command_found = true;
+	private $command_found = true;
 
 	/**
 	 * Whether the invoked command entered its `before_invoke` hook.
 	 *
 	 * @var bool
 	 */
-	private bool $command_invoked = false;
+	private $command_invoked = false;
 
 	/**
-	 * High-resolution start timestamp in nanoseconds (`hrtime(true)`).
+	 * High-resolution start timestamp in nanoseconds (`hrtime(true)` on PHP 7.3+ or `microtime(true)` fallback).
 	 *
 	 * @var int
 	 */
-	private int $started_at_ns = 0;
+	private $started_at_ns = 0;
 
 	/**
 	 * Pending event type (`command_executed` or `remote_command_executed`).
 	 *
 	 * @var string
 	 */
-	private string $event_name = Event::NAME_COMMAND_EXECUTED;
+	private $event_name = Event::NAME_COMMAND_EXECUTED;
 
 	/**
 	 * Resolved canonical command path for the active invocation.
 	 *
 	 * @var string
 	 */
-	private string $command_path = '';
+	private $command_path = '';
 
 	/**
 	 * Classified command origin (`bundled`, `official_package`, or `custom`).
 	 *
 	 * @var string
 	 */
-	private string $command_origin = CoreCommands::ORIGIN_CUSTOM;
+	private $command_origin = CoreCommands::ORIGIN_CUSTOM;
 
 	/**
 	 * Official `wp-cli/*` package name providing the command, if applicable.
 	 *
 	 * @var string|null
 	 */
-	private ?string $command_package = null;
+	private $command_package = null;
 
 	/**
 	 * Count of positional arguments passed to the resolved command.
 	 *
 	 * @var int
 	 */
-	private int $positional_arg_count = 0;
+	private $positional_arg_count = 0;
 
 	/**
 	 * Raw associative arguments passed to the command (sanitized before emission).
 	 *
 	 * @var array<string, mixed>
 	 */
-	private array $assoc_args = [];
+	private $assoc_args = [];
 
 	/**
 	 * Allowed flag names extracted from command synopsis, or null when generic.
 	 *
 	 * @var array<int, string>|null
 	 */
-	private ?array $allowed_synopsis_keys = null;
+	private $allowed_synopsis_keys = null;
 
 	/**
 	 * Whether the invoked command carries a `@deprecated` doc tag.
 	 *
 	 * @var bool
 	 */
-	private bool $is_deprecated = false;
+	private $is_deprecated = false;
 
 	/**
 	 * Deprecated associative flags used during this invocation.
 	 *
 	 * @var array<int, string>
 	 */
-	private array $deprecated_flags = [];
+	private $deprecated_flags = [];
 
 	/**
 	 * Whether the user invoked the command via a command alias.
 	 *
 	 * @var bool
 	 */
-	private bool $used_alias = false;
+	private $used_alias = false;
 
 	/**
 	 * Whether WP-CLI autocorrected a misspelled command name.
 	 *
 	 * @var bool
 	 */
-	private bool $autocorrect_used = false;
+	private $autocorrect_used = false;
 
 	/**
 	 * Whether stdin had piped data.
 	 *
 	 * @var bool
 	 */
-	private bool $has_stdin = false;
+	private $has_stdin = false;
 
 	/**
 	 * Sanitized core/official command topic when running `wp help <topic>`.
 	 *
 	 * @var string|null
 	 */
-	private ?string $help_topic = null;
+	private $help_topic = null;
 
 	/**
 	 * Initial command tokens captured prior to autocorrect.
 	 *
 	 * @var array<int, string>
 	 */
-	private array $initial_args = [];
+	private $initial_args = [];
 
 	/**
 	 * Sanitized remote execution scheme (`ssh`, `docker`, etc.), if applicable.
 	 *
 	 * @var string|null
 	 */
-	private ?string $remote_scheme = null;
+	private $remote_scheme = null;
 
 	/**
 	 * Event collector instance.
 	 *
 	 * @var EventCollector
 	 */
-	private EventCollector $collector;
+	private $collector;
 
 	/**
 	 * Constructor.
@@ -387,7 +387,7 @@ final class Telemetry {
 			}
 
 			$this->recording             = true;
-			$this->started_at_ns         = hrtime( true );
+			$this->started_at_ns         = $this->now_ns();
 			$this->event_name            = Event::NAME_COMMAND_EXECUTED;
 			$this->command_path          = $resolved['command_path'];
 			$this->command_origin        = $resolved['origin'];
@@ -421,7 +421,7 @@ final class Telemetry {
 					}
 				);
 			}
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			$this->recording = false;
 		}
 	}
@@ -453,7 +453,7 @@ final class Telemetry {
 			/** @var array<string, mixed> $assoc_args */
 
 			$this->recording             = true;
-			$this->started_at_ns         = hrtime( true );
+			$this->started_at_ns         = $this->now_ns();
 			$this->event_name            = Event::NAME_REMOTE_COMMAND_EXECUTED;
 			$this->command_path          = $resolved['command_path'];
 			$this->command_origin        = $resolved['found']
@@ -473,7 +473,7 @@ final class Telemetry {
 			$this->remote_scheme         = PrivacySanitizer::sanitize_remote_scheme( $ssh );
 			$this->command_invoked       = true;
 			$this->completed_cleanly     = true;
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			$this->recording = false;
 		}
 	}
@@ -501,8 +501,8 @@ final class Telemetry {
 				return;
 			}
 
-			$elapsed_ns  = max( 0, hrtime( true ) - $this->started_at_ns );
-			$duration_ms = (int) round( $elapsed_ns / 1_000_000 );
+			$elapsed_ns  = max( 0, $this->now_ns() - $this->started_at_ns );
+			$duration_ms = (int) round( $elapsed_ns / 1000000 );
 
 			if ( ! $this->autocorrect_used && class_exists( 'WP_CLI' ) ) {
 				$final_runner_args = WP_CLI::get_runner()->arguments;
@@ -832,10 +832,25 @@ final class Telemetry {
 				$telemetry_config = $extra['telemetry'];
 				return $telemetry_config;
 			}
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return [];
 		}
 
 		return [];
+	}
+
+	/**
+	 * Return a high-resolution monotonic timestamp in nanoseconds (`hrtime(true)` on PHP 7.3+,
+	 * falling back to `microtime(true)` on PHP 7.2).
+	 *
+	 * @return int
+	 */
+	private function now_ns(): int {
+		if ( function_exists( 'hrtime' ) ) {
+			// phpcs:ignore PHPCompatibility.FunctionUse.NewFunctions.hrtimeFound -- Guarded by function_exists() for PHP 7.2 compatibility.
+			return (int) hrtime( true );
+		}
+
+		return (int) round( microtime( true ) * 1000000000 );
 	}
 }

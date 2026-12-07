@@ -28,23 +28,28 @@ final class TransportFactory {
 	public static function create( Config $config, ?HttpClientInterface $http_client = null ): TransportInterface {
 		$client = $http_client ?? new CurlHttpClient();
 
-		return match ( $config->transport ) {
-			Config::TRANSPORT_FILE => new FileTransport(
-				'' !== $config->endpoint
-					? $config->endpoint
-					: rtrim( $config->storage_dir, '/\\' ) . '/events.jsonl'
-			),
-			Config::TRANSPORT_NULL => new NullTransport(),
-			default                => new OtlpTransport(
-				$client,
-				$config->endpoint,
-				$config->otlp_signal,
-				$config->otlp_headers,
-				$config->api_key,
-				$config->timeout,
-				$config->otlp_endpoint_is_signal_specific,
-				$config->resource_attributes
-			),
-		};
+		switch ( $config->transport ) {
+			case Config::TRANSPORT_FILE:
+				return new FileTransport(
+					'' !== $config->endpoint
+						? $config->endpoint
+						: rtrim( $config->storage_dir, '/\\' ) . '/events.jsonl'
+				);
+
+			case Config::TRANSPORT_NULL:
+				return new NullTransport();
+
+			default:
+				return new OtlpTransport(
+					$client,
+					$config->endpoint,
+					$config->otlp_signal,
+					$config->otlp_headers,
+					$config->api_key,
+					$config->timeout,
+					$config->otlp_endpoint_is_signal_specific,
+					$config->resource_attributes
+				);
+		}
 	}
 }
