@@ -414,24 +414,47 @@ final class Storage {
 	 * @return array<int, Event>
 	 */
 	public function drain_queue(): array {
+		return $this->drain_queue_with_epoch()['events'];
+	}
+
+	/**
+	 * Atomically capture the queue clear epoch and drain all valid events under the same queue lock.
+	 *
+	 * Coordinates with clear_queue() (which bumps queue_clear_epoch under the same queue LOCK_EX)
+	 * so post-clear events can never be tagged with a pre-clear epoch.
+	 *
+	 * @return array{events: array<int, Event>, clear_epoch: int}
+	 */
+	public function drain_queue_with_epoch(): array {
 		$path = $this->get_queue_path();
 		if ( ! is_file( $path ) ) {
-			return [];
+			return [
+				'events'      => [],
+				'clear_epoch' => $this->get_queue_clear_epoch(),
+			];
 		}
 
 		$fp = @fopen( $path, 'r+b' );
 		if ( false === $fp ) {
-			return [];
+			return [
+				'events'      => [],
+				'clear_epoch' => $this->get_queue_clear_epoch(),
+			];
 		}
 
-		$events = [];
+		$events      = [];
+		$clear_epoch = 0;
 
 		try {
 			if ( ! flock( $fp, LOCK_EX ) ) {
-				return [];
+				return [
+					'events'      => [],
+					'clear_epoch' => $this->get_queue_clear_epoch(),
+				];
 			}
 
-			$contents = stream_get_contents( $fp );
+			$clear_epoch = $this->get_queue_clear_epoch();
+			$contents    = stream_get_contents( $fp );
 			rewind( $fp );
 			ftruncate( $fp, 0 );
 			fflush( $fp );
@@ -462,7 +485,10 @@ final class Storage {
 			fclose( $fp );
 		}
 
-		return $events;
+		return [
+			'events'      => $events,
+			'clear_epoch' => $clear_epoch,
+		];
 	}
 
 	/**
@@ -555,7 +581,10 @@ final class Storage {
 	public function clear_queue(): int|false {
 		$path = $this->get_queue_path();
 		if ( ! is_file( $path ) ) {
-			$this->bump_queue_clear_epoch();
+			if ( is_dir( $this->directory ) && ! $this->bump_queue_clear_epoch() ) {
+				return false;
+			}
+
 			return 0;
 		}
 
@@ -573,6 +602,12 @@ final class Storage {
 
 			$contents = stream_get_contents( $fp );
 			if ( false === $contents ) {
+				return false;
+			}
+
+			// Persist the clear epoch under the queue lock before truncating so any concurrent
+			// drain_queue_with_epoch() is strictly ordered and epoch persistence failure aborts cleanly.
+			if ( ! $this->bump_queue_clear_epoch() ) {
 				return false;
 			}
 
@@ -606,18 +641,16 @@ final class Storage {
 			fclose( $fp );
 		}
 
-		$this->bump_queue_clear_epoch();
-
 		return $cleared;
 	}
 
 	/**
 	 * Atomically increment the queue_clear_epoch counter in config.json.
 	 *
-	 * @return void
+	 * @return bool
 	 */
-	private function bump_queue_clear_epoch(): void {
-		$this->mutate_config(
+	private function bump_queue_clear_epoch(): bool {
+		return $this->mutate_config(
 			static function ( array $config ): array {
 				$current                     = isset( $config['queue_clear_epoch'] ) && is_int( $config['queue_clear_epoch'] )
 					? $config['queue_clear_epoch']

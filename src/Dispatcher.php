@@ -155,8 +155,9 @@ final class Dispatcher {
 		}
 
 		try {
-			$clear_epoch_before = $this->storage->get_queue_clear_epoch();
-			$events             = $this->storage->drain_queue();
+			$drained            = $this->storage->drain_queue_with_epoch();
+			$clear_epoch_before = $drained['clear_epoch'];
+			$events             = $drained['events'];
 			if ( [] === $events ) {
 				return new TransportResult( true, 0 );
 			}

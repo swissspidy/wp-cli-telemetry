@@ -142,6 +142,55 @@ final class StorageTest extends TestCase {
 		$this->assertNull( $storage->read_worker_config() );
 	}
 
+	public function test_clear_queue_fails_without_truncating_when_epoch_cannot_be_persisted(): void {
+		$storage   = new Storage( $this->temp_dir );
+		$collector = new EventCollector();
+		$event     = $collector->collect(
+			$storage->get_or_create_client_id(),
+			Event::NAME_COMMAND_EXECUTED,
+			'plugin list',
+			0,
+			[],
+			[],
+			10,
+			'success',
+			false,
+			null,
+			[],
+			[ 'loaded' => false ],
+			[]
+		);
+
+		$this->assertTrue( $storage->enqueue( $event ) );
+		$this->assertSame( 1, $storage->get_queue_count() );
+
+		// Force config.lock opening to fail by replacing it with a directory.
+		$config_lock = $storage->get_config_lock_path();
+		if ( is_file( $config_lock ) ) {
+			unlink( $config_lock );
+		}
+		mkdir( $config_lock, 0700 );
+
+		try {
+			$this->assertFalse( $storage->clear_queue() );
+			$this->assertSame( 1, $storage->get_queue_count() );
+			$this->assertSame( 0, $storage->get_queue_clear_epoch() );
+		} finally {
+			rmdir( $config_lock );
+		}
+
+		// Once config.lock is writable again, clear_queue() succeeds and increments epoch.
+		$this->assertSame( 1, $storage->clear_queue() );
+		$this->assertSame( 0, $storage->get_queue_count() );
+		$this->assertSame( 1, $storage->get_queue_clear_epoch() );
+
+		// Subsequent drain_queue_with_epoch() observes the updated epoch atomically.
+		$this->assertTrue( $storage->enqueue( $event ) );
+		$drained = $storage->drain_queue_with_epoch();
+		$this->assertCount( 1, $drained['events'] );
+		$this->assertSame( 1, $drained['clear_epoch'] );
+	}
+
 	private function remove_directory( string $dir ): void {
 		if ( ! is_dir( $dir ) ) {
 			return;
