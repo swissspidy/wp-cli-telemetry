@@ -68,7 +68,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$history   = $telemetry->create_history_store( $config );
 
 		$last_flush = $storage->get_last_flush_at();
-		$endpoint   = '' !== $config->endpoint ? $config->endpoint : '(not set)';
+		$endpoint   = '' !== $config->endpoint ? $this->redact_endpoint_credentials( $config->endpoint ) : '(not set)';
 
 		$rows = [
 			[
@@ -476,6 +476,11 @@ final class TelemetryCommand extends WP_CLI_Command {
 				WP_CLI::error( 'Refusing to save an unencrypted `http://` endpoint while OTLP credentials or custom headers are configured. Use `https://` or a credential-free local collector.' );
 			}
 
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Command runs @when before_wp_load before WordPress is loaded.
+			if ( '' !== (string) parse_url( $trimmed, PHP_URL_USER ) || '' !== (string) parse_url( $trimmed, PHP_URL_PASS ) ) {
+				WP_CLI::error( 'Refusing to save an `--endpoint` URL with embedded credentials. Pass credentials via `OTEL_EXPORTER_OTLP_HEADERS` or `WP_CLI_TELEMETRY_API_KEY` instead.' );
+			}
+
 			$requested_endpoint  = $trimmed;
 			$updates['endpoint'] = $trimmed;
 		}
@@ -498,8 +503,8 @@ final class TelemetryCommand extends WP_CLI_Command {
 			WP_CLI::warning(
 				sprintf(
 					'Saved local endpoint "%s", but higher-precedence configuration currently sets endpoint to "%s".',
-					$requested_endpoint,
-					'' !== $config->endpoint ? $config->endpoint : '(not set)'
+					$this->redact_endpoint_credentials( $requested_endpoint ),
+					'' !== $config->endpoint ? $this->redact_endpoint_credentials( $config->endpoint ) : '(not set)'
 				)
 			);
 		}
@@ -922,5 +927,48 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		return implode( ', ', $parts );
+	}
+
+	/**
+	 * Redact embedded userinfo credentials from an endpoint URL before terminal display.
+	 *
+	 * @param string $endpoint Endpoint URL or file path.
+	 * @return string
+	 */
+	private function redact_endpoint_credentials( string $endpoint ): string {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Command runs @when before_wp_load before WordPress is loaded.
+		$parts = parse_url( $endpoint );
+		if ( ! is_array( $parts ) || ( ! isset( $parts['user'] ) && ! isset( $parts['pass'] ) ) ) {
+			return $endpoint;
+		}
+
+		$sanitized = '';
+		if ( isset( $parts['scheme'] ) ) {
+			$sanitized .= $parts['scheme'] . '://';
+		}
+
+		$sanitized .= '***@';
+
+		if ( isset( $parts['host'] ) ) {
+			$sanitized .= $parts['host'];
+		}
+
+		if ( isset( $parts['port'] ) ) {
+			$sanitized .= ':' . $parts['port'];
+		}
+
+		if ( isset( $parts['path'] ) ) {
+			$sanitized .= $parts['path'];
+		}
+
+		if ( isset( $parts['query'] ) ) {
+			$sanitized .= '?' . $parts['query'];
+		}
+
+		if ( isset( $parts['fragment'] ) ) {
+			$sanitized .= '#' . $parts['fragment'];
+		}
+
+		return $sanitized;
 	}
 }

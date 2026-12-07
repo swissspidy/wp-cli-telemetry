@@ -165,13 +165,15 @@ final class Dispatcher {
 			try {
 				$result = $active_transport->send( $events );
 			} catch ( \Throwable $e ) {
-				$this->storage->requeue( $events );
+				if ( $this->should_requeue_after_failure() ) {
+					$this->storage->requeue( $events );
+				}
 				throw $e;
 			}
 
 			if ( $result->success ) {
 				$this->storage->record_flush_time();
-			} elseif ( $result->sent_count < count( $events ) ) {
+			} elseif ( $result->sent_count < count( $events ) && $this->should_requeue_after_failure() ) {
 				$remaining = array_slice( $events, $result->sent_count );
 				$this->storage->requeue( $remaining );
 			}
@@ -180,6 +182,19 @@ final class Dispatcher {
 		} finally {
 			$this->storage->release_flush_lock( $lock );
 		}
+	}
+
+	/**
+	 * Determine whether undelivered events should be returned to the queue after a failed send.
+	 *
+	 * Skips requeuing if the user locally disabled telemetry while the flush was in flight.
+	 *
+	 * @return bool
+	 */
+	private function should_requeue_after_failure(): bool {
+		$local_config = $this->storage->read_config();
+
+		return ! ( isset( $local_config['enabled'] ) && false === $local_config['enabled'] );
 	}
 
 	/**

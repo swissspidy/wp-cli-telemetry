@@ -39,9 +39,30 @@ spl_autoload_register(
 );
 
 try {
+	$wp_cli_telemetry_is_truthy = static function ( string $env_name ): bool {
+		$value = getenv( $env_name );
+		if ( false === $value ) {
+			return false;
+		}
+
+		return in_array( strtolower( trim( $value ) ), [ '1', 'true', 'yes', 'on' ], true );
+	};
+
+	if ( $wp_cli_telemetry_is_truthy( 'DO_NOT_TRACK' ) || $wp_cli_telemetry_is_truthy( 'WP_CLI_TELEMETRY_DISABLED' ) ) {
+		exit( 0 );
+	}
+
 	$wp_cli_telemetry_storage      = new \WP_CLI\Telemetry\Storage( $wp_cli_telemetry_storage_dir );
 	$wp_cli_telemetry_local_config = $wp_cli_telemetry_storage->read_config();
 	if ( isset( $wp_cli_telemetry_local_config['enabled'] ) && false === $wp_cli_telemetry_local_config['enabled'] ) {
+		exit( 0 );
+	}
+
+	if (
+		$wp_cli_telemetry_is_truthy( 'WP_CLI_TELEMETRY_REQUIRE_OPT_IN' )
+		&& true !== ( $wp_cli_telemetry_local_config['enabled'] ?? null )
+		&& ! $wp_cli_telemetry_is_truthy( 'WP_CLI_TELEMETRY_ENABLED' )
+	) {
 		exit( 0 );
 	}
 

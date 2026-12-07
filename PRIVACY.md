@@ -73,6 +73,8 @@ Only populated when a command actually loads WordPress (this package never trigg
 
 ## What Is NEVER Collected
 
+The following data is never collected automatically by this package (note that operator-configured OpenTelemetry resource attribute values from `WP_CLI_TELEMETRY_RESOURCE_ATTRIBUTES`, `OTEL_RESOURCE_ATTRIBUTES`, or `telemetry.resource_attributes` are filtered by key name only and are not scanned for these values—operators should review configured resource attributes before exporting):
+
 - Positional argument values (usernames, emails, URLs, post content, SQL queries, plugin/theme names, option values)
 - Flag or option values (passwords, API keys, tokens, file paths, domains)
 - File paths, working directories, or `$HOME` paths
