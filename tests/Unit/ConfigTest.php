@@ -267,7 +267,7 @@ final class ConfigTest extends TestCase {
 			],
 			[],
 			[],
-			'/tmp/wp-telemetry-optin'
+			'/tmp/wp-telemetry-opt-in'
 		);
 		$this->assertTrue( $pending->require_opt_in );
 		$this->assertFalse( $pending->enabled );
@@ -281,7 +281,7 @@ final class ConfigTest extends TestCase {
 			],
 			[ 'enabled' => true ],
 			[],
-			'/tmp/wp-telemetry-optin'
+			'/tmp/wp-telemetry-opt-in'
 		);
 		$this->assertTrue( $opted_in->enabled );
 		$this->assertSame( 'http://127.0.0.1:4318', $opted_in->endpoint );
@@ -291,7 +291,7 @@ final class ConfigTest extends TestCase {
 			[ 'require_opt_in' => true ],
 			[],
 			[ 'WP_CLI_TELEMETRY_ENABLED' => '1' ],
-			'/tmp/wp-telemetry-optin'
+			'/tmp/wp-telemetry-opt-in'
 		);
 		$this->assertTrue( $opted_in_env->enabled );
 
@@ -300,7 +300,7 @@ final class ConfigTest extends TestCase {
 			[ 'require_opt_in' => true ],
 			[ 'enabled' => false ],
 			[ 'WP_CLI_TELEMETRY_ENABLED' => '1' ],
-			'/tmp/wp-telemetry-optin'
+			'/tmp/wp-telemetry-opt-in'
 		);
 		$this->assertFalse( $disabled_local->enabled );
 
@@ -308,7 +308,7 @@ final class ConfigTest extends TestCase {
 			[ 'require_opt_in' => true ],
 			[ 'enabled' => true ],
 			[ 'DO_NOT_TRACK' => '1' ],
-			'/tmp/wp-telemetry-optin'
+			'/tmp/wp-telemetry-opt-in'
 		);
 		$this->assertFalse( $disabled_dnt->enabled );
 
@@ -323,7 +323,7 @@ final class ConfigTest extends TestCase {
 				'local_only' => true,
 			],
 			[],
-			'/tmp/wp-telemetry-optin'
+			'/tmp/wp-telemetry-opt-in'
 		);
 		$this->assertSame( Config::TRANSPORT_NULL, $local_only->transport );
 		$this->assertFalse( $local_only->will_deliver_events() );
@@ -335,7 +335,7 @@ final class ConfigTest extends TestCase {
 				'endpoint' => 'https://my-otel.example.com',
 			],
 			[],
-			'/tmp/wp-telemetry-optin'
+			'/tmp/wp-telemetry-opt-in'
 		);
 		$this->assertSame( 'https://my-otel.example.com', $local_endpoint->endpoint );
 		$this->assertTrue( $local_endpoint->will_deliver_events() );
