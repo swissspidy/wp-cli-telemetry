@@ -139,6 +139,34 @@ final class HistoryStoreTest extends TestCase {
 		}
 	}
 
+	public function test_factory_clear_all_removes_orphaned_sqlite_sidecars_and_reports_unlink_failure(): void {
+		$dir = $this->temp_dir . '/orphaned-sidecars';
+		mkdir( $dir, 0700, true );
+
+		$wal_path = $dir . '/history.sqlite-wal';
+		$shm_path = $dir . '/history.sqlite-shm';
+		file_put_contents( $wal_path, 'wal-data' );
+		file_put_contents( $shm_path, 'shm-data' );
+
+		$config = Config::from_sources( [ 'history_driver' => 'auto' ], [], [], $dir );
+		$this->assertSame( 0, HistoryStoreFactory::clear_all( $config ) );
+		$this->assertFileDoesNotExist( $wal_path );
+		$this->assertFileDoesNotExist( $shm_path );
+
+		// When an existing -wal sidecar cannot be unlinked, clear_all() must report false.
+		if ( 'Windows' !== PHP_OS_FAMILY && function_exists( 'posix_geteuid' ) && 0 !== posix_geteuid() ) {
+			file_put_contents( $wal_path, 'wal-data' );
+			chmod( $dir, 0500 );
+
+			try {
+				$this->assertFalse( HistoryStoreFactory::clear_all( $config ) );
+				$this->assertFileExists( $wal_path );
+			} finally {
+				chmod( $dir, 0700 );
+			}
+		}
+	}
+
 	public function test_read_paths_exclude_records_beyond_retention_window(): void {
 		$dir   = $this->temp_dir . '/retention-reads';
 		$jsonl = new JsonlHistoryStore( $dir, 30, 50 );

@@ -73,18 +73,11 @@ final class Dispatcher {
 		}
 
 		// Programmatic transport overrides cannot be reconstructed by the detached worker process,
-		// so enqueue and flush in-process while bypassing built-in transport readiness checks.
+		// so send directly in-process without placing events into the shared built-in queue.
 		if ( null !== $this->transport ) {
-			if ( ! $this->storage->enqueue( $event ) ) {
-				return self::STATUS_FAILED;
-			}
-
-			$result = $this->flush_now( $config );
-			if ( ! $result->success ) {
-				return self::STATUS_FAILED;
-			}
-
-			return $result->sent_count > 0 ? self::STATUS_SENT : self::STATUS_QUEUED;
+			return $this->transport->send( [ $event ] )->success
+				? self::STATUS_SENT
+				: self::STATUS_FAILED;
 		}
 
 		if ( ! $config->is_transport_configured() || Config::TRANSPORT_NULL === $config->transport ) {
@@ -160,7 +153,13 @@ final class Dispatcher {
 			}
 
 			$active_transport = $override ?? $this->resolve_transport( $config );
-			$result           = $active_transport->send( $events );
+
+			try {
+				$result = $active_transport->send( $events );
+			} catch ( \Throwable $e ) {
+				$this->storage->requeue( $events );
+				throw $e;
+			}
 
 			if ( $result->success ) {
 				$this->storage->record_flush_time();

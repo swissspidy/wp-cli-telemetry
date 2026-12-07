@@ -57,27 +57,32 @@ final class HistoryStoreFactory {
 		$total  = 0;
 		$failed = false;
 
-		$sqlite  = new SqliteHistoryStore(
+		$sqlite   = new SqliteHistoryStore(
 			$config->storage_dir,
 			$config->history_retention_days,
 			$config->history_max_events
 		);
-		$db_path = $sqlite->get_db_path();
-		if ( is_file( $db_path ) ) {
-			if ( SqliteHistoryStore::is_supported() ) {
-				$cleared = $sqlite->clear();
-				if ( false === $cleared ) {
-					$failed = true;
-				} else {
-					$total += $cleared;
-				}
-			} elseif ( ! @unlink( $db_path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cleanup of stale SQLite files when pdo_sqlite is unavailable.
+		$db_path  = $sqlite->get_db_path();
+		$wal_path = $db_path . '-wal';
+		$shm_path = $db_path . '-shm';
+
+		if ( SqliteHistoryStore::is_supported() && is_file( $db_path ) ) {
+			$cleared = $sqlite->clear();
+			if ( false === $cleared ) {
 				$failed = true;
 			} else {
-				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional WAL/SHM sidecars may not exist.
-				@unlink( $db_path . '-wal' );
-				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional WAL/SHM sidecars may not exist.
-				@unlink( $db_path . '-shm' );
+				$total += $cleared;
+			}
+		} elseif ( is_file( $db_path ) || is_file( $wal_path ) || is_file( $shm_path ) ) {
+			if ( ! self::unlink_if_exists( $db_path ) ) {
+				$failed = true;
+			} else {
+				if ( ! self::unlink_if_exists( $wal_path ) ) {
+					$failed = true;
+				}
+				if ( ! self::unlink_if_exists( $shm_path ) ) {
+					$failed = true;
+				}
 			}
 		}
 
@@ -96,5 +101,20 @@ final class HistoryStoreFactory {
 		}
 
 		return $failed ? false : $total;
+	}
+
+	/**
+	 * Remove a file if it exists, returning false when an existing file cannot be deleted.
+	 *
+	 * @param string $path File path.
+	 * @return bool
+	 */
+	private static function unlink_if_exists( string $path ): bool {
+		if ( ! is_file( $path ) ) {
+			return true;
+		}
+
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Caller checks return value to report partial cleanup failure.
+		return @unlink( $path );
 	}
 }
