@@ -12,6 +12,8 @@ use WP_CLI\Telemetry\Http\HttpResponse;
 use WP_CLI\Telemetry\Storage;
 use WP_CLI\Telemetry\Tests\FakeHttpClient;
 use WP_CLI\Telemetry\Transport\OtlpTransport;
+use WP_CLI\Telemetry\Transport\TransportInterface;
+use WP_CLI\Telemetry\Transport\TransportResult;
 use WP_CLI\Tests\TestCase;
 
 final class DispatcherTest extends TestCase {
@@ -326,6 +328,110 @@ final class DispatcherTest extends TestCase {
 		} finally {
 			$storage->release_flush_lock( $lock );
 		}
+	}
+
+	public function test_plain_disable_during_failed_flush_preserves_requeued_events(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$dispatcher = new Dispatcher( $storage );
+		$this->assertTrue( $storage->enqueue( $this->make_event( $storage ) ) );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'otlp',
+				'endpoint'  => 'https://otlp.example.com',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$transport = new class( $storage ) implements TransportInterface {
+			/**
+			 * Storage instance mutated during send.
+			 *
+			 * @var Storage
+			 */
+			private $storage;
+
+			/**
+			 * Constructor.
+			 *
+			 * @param Storage $storage Storage instance.
+			 */
+			public function __construct( Storage $storage ) {
+				$this->storage = $storage;
+			}
+
+			public function get_name(): string {
+				return 'otlp';
+			}
+
+			public function format_payload( array $events ): array {
+				return [];
+			}
+
+			public function send( array $events ): TransportResult {
+				$this->storage->set_enabled( false );
+				return new TransportResult( false, 0, 503, '', 'Service unavailable' );
+			}
+		};
+
+		$result = $dispatcher->flush_now( $config, $transport );
+
+		$this->assertFalse( $result->success );
+		$this->assertSame( 1, $storage->get_queue_count() );
+	}
+
+	public function test_clear_queue_during_failed_flush_suppresses_requeue(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$dispatcher = new Dispatcher( $storage );
+		$this->assertTrue( $storage->enqueue( $this->make_event( $storage ) ) );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'otlp',
+				'endpoint'  => 'https://otlp.example.com',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$transport = new class( $storage ) implements TransportInterface {
+			/**
+			 * Storage instance mutated during send.
+			 *
+			 * @var Storage
+			 */
+			private $storage;
+
+			/**
+			 * Constructor.
+			 *
+			 * @param Storage $storage Storage instance.
+			 */
+			public function __construct( Storage $storage ) {
+				$this->storage = $storage;
+			}
+
+			public function get_name(): string {
+				return 'otlp';
+			}
+
+			public function format_payload( array $events ): array {
+				return [];
+			}
+
+			public function send( array $events ): TransportResult {
+				$this->storage->clear_queue();
+				return new TransportResult( false, 0, 503, '', 'Service unavailable' );
+			}
+		};
+
+		$result = $dispatcher->flush_now( $config, $transport );
+
+		$this->assertFalse( $result->success );
+		$this->assertSame( 0, $storage->get_queue_count() );
 	}
 
 	private function make_event( Storage $storage ): Event {

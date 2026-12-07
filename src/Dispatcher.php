@@ -155,7 +155,8 @@ final class Dispatcher {
 		}
 
 		try {
-			$events = $this->storage->drain_queue();
+			$clear_epoch_before = $this->storage->get_queue_clear_epoch();
+			$events             = $this->storage->drain_queue();
 			if ( [] === $events ) {
 				return new TransportResult( true, 0 );
 			}
@@ -165,7 +166,7 @@ final class Dispatcher {
 			try {
 				$result = $active_transport->send( $events );
 			} catch ( \Throwable $e ) {
-				if ( $this->should_requeue_after_failure() ) {
+				if ( $this->should_requeue_after_failure( $clear_epoch_before ) ) {
 					$this->storage->requeue( $events );
 				}
 				throw $e;
@@ -173,7 +174,7 @@ final class Dispatcher {
 
 			if ( $result->success ) {
 				$this->storage->record_flush_time();
-			} elseif ( $result->sent_count < count( $events ) && $this->should_requeue_after_failure() ) {
+			} elseif ( $result->sent_count < count( $events ) && $this->should_requeue_after_failure( $clear_epoch_before ) ) {
 				$remaining = array_slice( $events, $result->sent_count );
 				$this->storage->requeue( $remaining );
 			}
@@ -187,14 +188,15 @@ final class Dispatcher {
 	/**
 	 * Determine whether undelivered events should be returned to the queue after a failed send.
 	 *
-	 * Skips requeuing if the user locally disabled telemetry while the flush was in flight.
+	 * Preserves events across a plain `wp telemetry disable`, but skips requeuing if the queue
+	 * was explicitly purged via `clear_queue()` (e.g. `wp telemetry disable --clear-queue`)
+	 * while the flush was in flight.
 	 *
+	 * @param int $clear_epoch_before Queue clear epoch observed prior to draining.
 	 * @return bool
 	 */
-	private function should_requeue_after_failure(): bool {
-		$local_config = $this->storage->read_config();
-
-		return ! ( isset( $local_config['enabled'] ) && false === $local_config['enabled'] );
+	private function should_requeue_after_failure( int $clear_epoch_before ): bool {
+		return $this->storage->get_queue_clear_epoch() === $clear_epoch_before;
 	}
 
 	/**

@@ -140,6 +140,99 @@ final class BackgroundFlushTest extends TestCase {
 		}
 	}
 
+	public function test_background_worker_respects_local_only_and_env_transport_precedence(): void {
+		$storage_dir = $this->temp_dir . '/local-only-worker';
+		$output_file = $this->temp_dir . '/worker-output.jsonl';
+		$storage     = new Storage( $storage_dir );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'file',
+				'endpoint'  => $output_file,
+				'mode'      => 'async',
+			],
+			[],
+			[],
+			$storage_dir
+		);
+
+		$collector = new EventCollector();
+		$event     = $collector->collect(
+			$storage->get_or_create_client_id(),
+			Event::NAME_COMMAND_EXECUTED,
+			'core version',
+			0,
+			[],
+			[],
+			10,
+			'success',
+			false,
+			null,
+			[],
+			[ 'loaded' => false ],
+			[]
+		);
+
+		$this->assertTrue( $storage->enqueue( $event ) );
+		$this->assertTrue( $storage->write_worker_config( $config ) );
+		$this->assertTrue(
+			$storage->update_config(
+				[
+					'enabled'    => true,
+					'local_only' => true,
+				]
+			)
+		);
+
+		$worker     = dirname( __DIR__, 2 ) . '/bin/flush.php';
+		$worker_cmd = sprintf( '%s %s %s', escapeshellarg( PHP_BINARY ), escapeshellarg( $worker ), escapeshellarg( $storage_dir ) );
+		$env        = $_ENV;
+		unset( $env['WP_CLI_TELEMETRY_TRANSPORT'], $env['DO_NOT_TRACK'], $env['WP_CLI_TELEMETRY_DISABLED'], $env['WP_CLI_TELEMETRY_REQUIRE_OPT_IN'] );
+
+		// With saved local_only=true and no WP_CLI_TELEMETRY_TRANSPORT env override, worker must NOT flush.
+		$proc = proc_open(
+			$worker_cmd,
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'pipe', 'w' ],
+			],
+			$pipes,
+			null,
+			$env
+		);
+		$this->assertIsResource( $proc );
+		foreach ( $pipes as $pipe ) {
+			fclose( $pipe );
+		}
+		$this->assertSame( 0, proc_close( $proc ) );
+		$this->assertFileDoesNotExist( $output_file );
+		$this->assertSame( 1, $storage->get_queue_count() );
+
+		// With explicit WP_CLI_TELEMETRY_TRANSPORT env override, env takes precedence over saved local_only=true.
+		$env_override                               = $env;
+		$env_override['WP_CLI_TELEMETRY_TRANSPORT'] = 'file';
+
+		$proc2 = proc_open(
+			$worker_cmd,
+			[
+				0 => [ 'pipe', 'r' ],
+				1 => [ 'pipe', 'w' ],
+				2 => [ 'pipe', 'w' ],
+			],
+			$pipes2,
+			null,
+			$env_override
+		);
+		$this->assertIsResource( $proc2 );
+		foreach ( $pipes2 as $pipe ) {
+			fclose( $pipe );
+		}
+		$this->assertSame( 0, proc_close( $proc2 ) );
+		$this->assertFileExists( $output_file );
+		$this->assertSame( 0, $storage->get_queue_count() );
+	}
+
 	public function test_wp_cli_end_to_end_command_tracking_and_management_commands(): void {
 		$wp_bin       = dirname( __DIR__, 2 ) . '/vendor/wp-cli/wp-cli/php/boot-fs.php';
 		$entrypoint   = dirname( __DIR__, 2 ) . '/telemetry.php';

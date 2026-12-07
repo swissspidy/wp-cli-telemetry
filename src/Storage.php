@@ -239,6 +239,20 @@ final class Storage {
 	}
 
 	/**
+	 * Return the monotonic epoch counter incremented each time clear_queue() runs.
+	 *
+	 * @return int
+	 */
+	public function get_queue_clear_epoch(): int {
+		$config = $this->read_config();
+		if ( isset( $config['queue_clear_epoch'] ) && is_int( $config['queue_clear_epoch'] ) ) {
+			return $config['queue_clear_epoch'];
+		}
+
+		return 0;
+	}
+
+	/**
 	 * Write the temporary worker configuration JSON with 0600 permissions so secrets
 	 * are never exposed in process command-line arguments.
 	 *
@@ -541,6 +555,7 @@ final class Storage {
 	public function clear_queue(): int|false {
 		$path = $this->get_queue_path();
 		if ( ! is_file( $path ) ) {
+			$this->bump_queue_clear_epoch();
 			return 0;
 		}
 
@@ -548,6 +563,8 @@ final class Storage {
 		if ( false === $fp ) {
 			return false;
 		}
+
+		$cleared = 0;
 
 		try {
 			if ( ! flock( $fp, LOCK_EX ) ) {
@@ -563,7 +580,6 @@ final class Storage {
 				return false;
 			}
 
-			$count = 0;
 			if ( '' !== trim( $contents ) ) {
 				foreach ( explode( "\n", trim( $contents ) ) as $line ) {
 					$trimmed = trim( $line );
@@ -579,18 +595,38 @@ final class Storage {
 					try {
 						/** @var array<string, mixed> $decoded */
 						Event::from_array( $decoded );
-						++$count;
+						++$cleared;
 					} catch ( \InvalidArgumentException ) {
 						continue;
 					}
 				}
 			}
-
-			return $count;
 		} finally {
 			flock( $fp, LOCK_UN );
 			fclose( $fp );
 		}
+
+		$this->bump_queue_clear_epoch();
+
+		return $cleared;
+	}
+
+	/**
+	 * Atomically increment the queue_clear_epoch counter in config.json.
+	 *
+	 * @return void
+	 */
+	private function bump_queue_clear_epoch(): void {
+		$this->mutate_config(
+			static function ( array $config ): array {
+				$current                     = isset( $config['queue_clear_epoch'] ) && is_int( $config['queue_clear_epoch'] )
+					? $config['queue_clear_epoch']
+					: 0;
+				$config['queue_clear_epoch'] = $current + 1;
+
+				return $config;
+			}
+		);
 	}
 
 	/**

@@ -66,6 +66,17 @@ try {
 		exit( 0 );
 	}
 
+	// Enforce saved local-only preference using the same precedence as Config::from_sources():
+	// a non-empty WP_CLI_TELEMETRY_TRANSPORT env var overrides local_only.
+	$wp_cli_telemetry_env_transport = getenv( 'WP_CLI_TELEMETRY_TRANSPORT' );
+	if ( false !== $wp_cli_telemetry_env_transport && '' !== trim( $wp_cli_telemetry_env_transport ) ) {
+		if ( \WP_CLI\Telemetry\Config::TRANSPORT_NULL === strtolower( trim( $wp_cli_telemetry_env_transport ) ) ) {
+			exit( 0 );
+		}
+	} elseif ( isset( $wp_cli_telemetry_local_config['local_only'] ) && true === $wp_cli_telemetry_local_config['local_only'] ) {
+		exit( 0 );
+	}
+
 	$wp_cli_telemetry_config = $wp_cli_telemetry_storage->read_worker_config();
 
 	if ( null === $wp_cli_telemetry_config || ! $wp_cli_telemetry_config->is_transport_configured() ) {
