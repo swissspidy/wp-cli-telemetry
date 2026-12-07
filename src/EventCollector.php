@@ -86,7 +86,7 @@ final class EventCollector {
 			: round( memory_get_peak_usage( true ) / 1048576, 1 );
 
 		$deprecated_flags = [];
-		if ( isset( $command_meta['deprecated_flags'] ) && is_array( $command_meta['deprecated_flags'] ) ) {
+		if ( ( $is_official || $include_custom_commands ) && isset( $command_meta['deprecated_flags'] ) && is_array( $command_meta['deprecated_flags'] ) ) {
 			foreach ( $command_meta['deprecated_flags'] as $flag ) {
 				if ( is_string( $flag ) && '' !== trim( $flag ) && 1 === preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,49}$/', $flag ) ) {
 					$deprecated_flags[] = $flag;

@@ -236,7 +236,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 				'value'  => (string) $summary['total_runs'],
 			],
 			[
-				'metric' => 'Sent upstream',
+				'metric' => 'Dispatched upstream',
 				'value'  => (string) $summary['sent_runs'],
 			],
 			[
@@ -705,12 +705,18 @@ final class TelemetryCommand extends WP_CLI_Command {
 		if ( $clear_all ) {
 			$queued  = $telemetry->create_storage( $config )->clear_queue();
 			$history = $telemetry->create_history_store( $config )->clear();
+			if ( false === $history ) {
+				WP_CLI::error( sprintf( 'Cleared %d queued event(s), but failed to clear local telemetry history.', $queued ) );
+			}
 			WP_CLI::success( sprintf( 'Cleared %d queued event(s) and %d local history event(s).', $queued, $history ) );
 			return;
 		}
 
 		if ( $clear_history ) {
 			$history = $telemetry->create_history_store( $config )->clear();
+			if ( false === $history ) {
+				WP_CLI::error( 'Failed to clear local telemetry history.' );
+			}
 			WP_CLI::success( sprintf( 'Cleared %d local history event(s).', $history ) );
 			return;
 		}

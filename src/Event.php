@@ -203,14 +203,100 @@ final class Event {
 			? $data['schema_version']
 			: self::SCHEMA_VERSION;
 
+		$raw_command = $data['command'];
+		if ( ! array_key_exists( 'origin', $raw_command ) ) {
+			$legacy_type           = isset( $raw_command['type'] ) && is_string( $raw_command['type'] ) ? $raw_command['type'] : '';
+			$raw_command['origin'] = 'core' === $legacy_type ? CoreCommands::ORIGIN_BUNDLED : CoreCommands::ORIGIN_CUSTOM;
+		}
+
 		/** @var CommandPayload $command */
-		$command = $data['command'];
+		$command = array_merge(
+			[
+				'name'                 => 'unknown',
+				'root'                 => 'unknown',
+				'origin'               => CoreCommands::ORIGIN_CUSTOM,
+				'package'              => null,
+				'positional_arg_count' => 0,
+				'flags'                => [],
+				'global_flags'         => [],
+				'output_format'        => null,
+				'duration_ms'          => 0,
+				'peak_memory_mb'       => 0.0,
+				'outcome'              => 'error',
+				'failure_category'     => 'none',
+				'is_deprecated'        => false,
+				'deprecated_flags'     => [],
+				'used_alias'           => false,
+				'autocorrect_used'     => false,
+				'has_stdin'            => false,
+				'is_prompted'          => false,
+				'help_topic'           => null,
+				'remote_scheme'        => null,
+			],
+			$raw_command
+		);
+
 		/** @var EnvironmentPayload $environment */
-		$environment = $data['environment'];
+		$environment = array_merge(
+			[
+				'wp_cli_version'           => 'unknown',
+				'wp_cli_install_type'      => 'unknown',
+				'telemetry_version'        => 'unknown',
+				'php_version'              => 'unknown',
+				'php_minor_version'        => 'unknown',
+				'php_sapi'                 => 'unknown',
+				'php_memory_limit'         => 'unknown',
+				'os'                       => 'unknown',
+				'os_arch'                  => 'unknown',
+				'shell'                    => 'unknown',
+				'is_interactive'           => false,
+				'is_ci'                    => false,
+				'ci_provider'              => 'none',
+				'is_container'             => false,
+				'dev_environment'          => 'none',
+				'installed_packages_count' => 0,
+				'official_packages'        => [],
+			],
+			$data['environment']
+		);
+
 		/** @var ConfigPayload $config */
-		$config = $data['config'];
+		$config = array_merge(
+			[
+				'has_global_config'       => false,
+				'has_project_config'      => false,
+				'has_system_config'       => false,
+				'has_aliases'             => false,
+				'alias_count'             => 0,
+				'is_alias_used'           => false,
+				'skip_plugins'            => false,
+				'skip_themes'             => false,
+				'skip_packages'           => false,
+				'color'                   => false,
+				'quiet'                   => false,
+				'debug'                   => false,
+				'allow_root'              => false,
+				'context'                 => 'auto',
+				'require_count'           => 0,
+				'disabled_commands_count' => 0,
+			],
+			$data['config']
+		);
+
 		/** @var WordPressPayload $wordpress */
-		$wordpress = $data['wordpress'];
+		$wordpress = array_merge(
+			[
+				'loaded'                => false,
+				'version'               => null,
+				'is_multisite'          => null,
+				'is_subdomain_install'  => null,
+				'db_type'               => null,
+				'locale'                => null,
+				'active_plugins_bucket' => null,
+				'site_count_bucket'     => null,
+			],
+			$data['wordpress']
+		);
 
 		return new self(
 			$data['event_id'],

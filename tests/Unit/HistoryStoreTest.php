@@ -78,6 +78,26 @@ final class HistoryStoreTest extends TestCase {
 		}
 	}
 
+	public function test_jsonl_recent_orders_by_event_timestamp_over_append_order(): void {
+		$store = new JsonlHistoryStore( $this->temp_dir . '/jsonl-order' );
+
+		$newer_base = $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, 50 );
+		$older_base = $this->make_event( 'core version', CoreCommands::ORIGIN_BUNDLED, 50 );
+
+		$newer_arr              = $newer_base->to_array();
+		$newer_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - 10 );
+		$older_arr              = $older_base->to_array();
+		$older_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - 60 );
+
+		// Append newer first, then older second (simulating concurrent processes finishing out of order).
+		$this->assertTrue( $store->record( Event::from_array( $newer_arr ), false ) );
+		$this->assertTrue( $store->record( Event::from_array( $older_arr ), false ) );
+
+		$recent = $store->recent( 1 );
+		$this->assertCount( 1, $recent );
+		$this->assertSame( 'plugin list', $recent[0]['command_name'] );
+	}
+
 	private function assert_store_behavior( HistoryStoreInterface $store ): void {
 		$this->assertSame( 0, $store->count() );
 		$this->assertSame( [], $store->recent() );

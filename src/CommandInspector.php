@@ -21,7 +21,7 @@ use WP_CLI\DocParser;
  * resolve official `wp-cli/*` package attribution, and detect deprecation / alias usage.
  *
  * Uses `CompositeCommand::is_bundled()` and `CompositeCommand::get_source_file()` when provided
- * by WP-CLI core, with a reflection fallback for WP-CLI 2.5–3.0.x.
+ * by WP-CLI core, with a reflection fallback for WP-CLI 3.0.x.
  */
 final class CommandInspector {
 
@@ -76,7 +76,7 @@ final class CommandInspector {
 	}
 
 	/**
-	 * Infer origin for a CompositeCommand on WP-CLI versions without `get_source_file()`
+	 * Infer origin for a CompositeCommand on WP-CLI versions without `is_bundled()`
 	 * by inspecting its registered subcommands (preferring `bundled` > `official_package` > `custom`).
 	 *
 	 * @param CompositeCommand $command       Composite command instance.
@@ -123,13 +123,37 @@ final class CommandInspector {
 			];
 		}
 
-		$fallback_origin = CoreCommands::fallback_origin( $command->get_name() );
+		$full_path       = self::resolve_command_path( $command );
+		$fallback_origin = CoreCommands::fallback_origin( '' !== $full_path ? $full_path : $command->get_name() );
 
 		return [
 			'origin'        => $fallback_origin,
 			'package'       => CoreCommands::ORIGIN_BUNDLED === $fallback_origin ? 'wp-cli/wp-cli' : null,
 			'is_deprecated' => $is_deprecated,
 		];
+	}
+
+	/**
+	 * Build the full command path below the root command by walking `get_parent()`.
+	 *
+	 * @param CompositeCommand $command WP-CLI command object.
+	 * @return string Space-separated command path (e.g. "agency plugin"), excluding root "wp".
+	 */
+	private static function resolve_command_path( CompositeCommand $command ): string {
+		$segments = [];
+		$current  = $command;
+
+		while ( true ) {
+			$parent = $current->get_parent();
+			if ( ! $parent instanceof CompositeCommand ) {
+				break;
+			}
+
+			$segments[] = $current->get_name();
+			$current    = $parent;
+		}
+
+		return implode( ' ', array_reverse( $segments ) );
 	}
 
 	/**

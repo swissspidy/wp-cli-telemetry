@@ -89,66 +89,76 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 
 			$recorded_at = $this->timestamp_to_unix( $event->timestamp );
 
-			$stmt = $pdo->prepare(
-				'INSERT OR REPLACE INTO telemetry_events (
-					event_id,
-					timestamp,
-					recorded_at,
-					command_name,
-					command_root,
-					command_origin,
-					command_package,
-					flags_json,
-					duration_ms,
-					peak_memory_mb,
-					outcome,
-					failure_category,
-					php_minor_version,
-					wp_version,
-					sent,
-					payload_json
-				) VALUES (
-					:event_id,
-					:timestamp,
-					:recorded_at,
-					:command_name,
-					:command_root,
-					:command_origin,
-					:command_package,
-					:flags_json,
-					:duration_ms,
-					:peak_memory_mb,
-					:outcome,
-					:failure_category,
-					:php_minor_version,
-					:wp_version,
-					:sent,
-					:payload_json
-				)'
-			);
+			$pdo->beginTransaction();
 
-			$stmt->execute(
-				[
-					':event_id'          => $event->event_id,
-					':timestamp'         => $event->timestamp,
-					':recorded_at'       => $recorded_at,
-					':command_name'      => $event->command['name'],
-					':command_root'      => $event->command['root'],
-					':command_origin'    => $event->command['origin'],
-					':command_package'   => $event->command['package'],
-					':flags_json'        => $flags_json,
-					':duration_ms'       => $event->command['duration_ms'],
-					':peak_memory_mb'    => $event->command['peak_memory_mb'],
-					':outcome'           => $event->command['outcome'],
-					':failure_category'  => $event->command['failure_category'],
-					':php_minor_version' => $event->environment['php_minor_version'],
-					':wp_version'        => $event->wordpress['version'],
-					':sent'              => $sent ? 1 : 0,
-					':payload_json'      => $payload_json,
-				]
-			);
+			try {
+				$stmt = $pdo->prepare(
+					'INSERT OR REPLACE INTO telemetry_events (
+						event_id,
+						timestamp,
+						recorded_at,
+						command_name,
+						command_root,
+						command_origin,
+						command_package,
+						flags_json,
+						duration_ms,
+						peak_memory_mb,
+						outcome,
+						failure_category,
+						php_minor_version,
+						wp_version,
+						sent,
+						payload_json
+					) VALUES (
+						:event_id,
+						:timestamp,
+						:recorded_at,
+						:command_name,
+						:command_root,
+						:command_origin,
+						:command_package,
+						:flags_json,
+						:duration_ms,
+						:peak_memory_mb,
+						:outcome,
+						:failure_category,
+						:php_minor_version,
+						:wp_version,
+						:sent,
+						:payload_json
+					)'
+				);
 
-			$this->prune( $pdo );
+				$stmt->execute(
+					[
+						':event_id'          => $event->event_id,
+						':timestamp'         => $event->timestamp,
+						':recorded_at'       => $recorded_at,
+						':command_name'      => $event->command['name'],
+						':command_root'      => $event->command['root'],
+						':command_origin'    => $event->command['origin'],
+						':command_package'   => $event->command['package'],
+						':flags_json'        => $flags_json,
+						':duration_ms'       => $event->command['duration_ms'],
+						':peak_memory_mb'    => $event->command['peak_memory_mb'],
+						':outcome'           => $event->command['outcome'],
+						':failure_category'  => $event->command['failure_category'],
+						':php_minor_version' => $event->environment['php_minor_version'],
+						':wp_version'        => $event->wordpress['version'],
+						':sent'              => $sent ? 1 : 0,
+						':payload_json'      => $payload_json,
+					]
+				);
+
+				$this->prune( $pdo );
+				$pdo->commit();
+			} catch ( \Throwable $e ) {
+				if ( $pdo->inTransaction() ) {
+					$pdo->rollBack();
+				}
+				throw $e;
+			}
 
 			return true;
 		} catch ( \Throwable ) {
@@ -178,7 +188,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 				$stmt   = $pdo->prepare(
 					'SELECT * FROM telemetry_events
 					 WHERE command_name = :exact OR command_name LIKE :prefix
-					 ORDER BY recorded_at DESC, id DESC
+					 ORDER BY recorded_at DESC, timestamp DESC, id DESC
 					 LIMIT :limit'
 				);
 				$stmt->bindValue( ':exact', $prefix, PDO::PARAM_STR );
@@ -188,7 +198,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			} else {
 				$stmt = $pdo->prepare(
 					'SELECT * FROM telemetry_events
-					 ORDER BY recorded_at DESC, id DESC
+					 ORDER BY recorded_at DESC, timestamp DESC, id DESC
 					 LIMIT :limit'
 				);
 				$stmt->bindValue( ':limit', $limit, PDO::PARAM_INT );
@@ -228,12 +238,12 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			if ( $days > 0 ) {
 				$cutoff = time() - ( $days * 86400 );
 				$stmt   = $pdo->prepare(
-					'SELECT * FROM telemetry_events WHERE recorded_at >= :cutoff ORDER BY recorded_at DESC, id DESC'
+					'SELECT * FROM telemetry_events WHERE recorded_at >= :cutoff ORDER BY recorded_at DESC, timestamp DESC, id DESC'
 				);
 				$stmt->bindValue( ':cutoff', $cutoff, PDO::PARAM_INT );
 				$stmt->execute();
 			} else {
-				$stmt = $pdo->query( 'SELECT * FROM telemetry_events ORDER BY recorded_at DESC, id DESC' );
+				$stmt = $pdo->query( 'SELECT * FROM telemetry_events ORDER BY recorded_at DESC, timestamp DESC, id DESC' );
 				if ( false === $stmt ) {
 					return StatsAggregator::aggregate( $this->get_driver(), [], $days, $top );
 				}
@@ -281,9 +291,9 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 	/**
 	 * Clear all events from the SQLite history table.
 	 *
-	 * @return int Number of deleted records.
+	 * @return int|false Number of deleted records, or false on failure.
 	 */
-	public function clear(): int {
+	public function clear(): int|false {
 		if ( ! is_file( $this->get_db_path() ) ) {
 			return 0;
 		}
@@ -291,9 +301,9 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 		try {
 			$pdo     = $this->connect();
 			$deleted = $pdo->exec( 'DELETE FROM telemetry_events' );
-			return false !== $deleted ? $deleted : 0;
+			return false !== $deleted ? $deleted : false;
 		} catch ( \Throwable ) {
-			return 0;
+			return false;
 		}
 	}
 

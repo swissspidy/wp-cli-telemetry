@@ -22,6 +22,7 @@ use WP_CLI\Telemetry\Event;
 final class JsonlHistoryStore implements HistoryStoreInterface {
 
 	private const HISTORY_FILENAME = 'history.jsonl';
+	private const LOCK_FILENAME    = 'history.jsonl.lock';
 
 	/**
 	 * Constructor.
@@ -55,10 +56,23 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	}
 
 	/**
-	 * Append an anonymized event to `history.jsonl` and prune old/excess entries.
+	 * Return the dedicated lock file path used to serialize readers and writers across atomic renames.
+	 *
+	 * @return string
+	 */
+	private function get_lock_path(): string {
+		return rtrim( $this->directory, '/\\' ) . '/' . self::LOCK_FILENAME;
+	}
+
+	/**
+	 * Append an anonymized event to `history.jsonl` and prune old/excess entries atomically.
+	 *
+	 * Writes to a sibling temporary file, verifies complete write and flush, and atomically
+	 * renames into place under an exclusive lock on `history.jsonl.lock` so the existing
+	 * history is preserved if disk writes fail.
 	 *
 	 * @param Event $event Anonymized telemetry event.
-	 * @param bool  $sent  Whether the event was also sent upstream.
+	 * @param bool  $sent  Whether the event was also dispatched upstream.
 	 * @return bool
 	 */
 	public function record( Event $event, bool $sent ): bool {
@@ -90,19 +104,21 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 			return false;
 		}
 
-		$path = $this->get_file_path();
-		$fp   = @fopen( $path, 'c+b' );
-		if ( false === $fp ) {
+		$lock_fp = @fopen( $this->get_lock_path(), 'c+b' );
+		if ( false === $lock_fp ) {
 			return false;
 		}
 
 		try {
-			if ( ! flock( $fp, LOCK_EX ) ) {
+			if ( ! flock( $lock_fp, LOCK_EX ) ) {
 				return false;
 			}
 
+			@chmod( $this->get_lock_path(), 0600 );
+
+			$path     = $this->get_file_path();
 			$cutoff   = time() - ( $this->retention_days * 86400 );
-			$existing = stream_get_contents( $fp );
+			$existing = is_file( $path ) && is_readable( $path ) ? @file_get_contents( $path ) : false;
 			$lines    = [];
 
 			if ( is_string( $existing ) && '' !== trim( $existing ) ) {
@@ -130,30 +146,60 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 				$lines = array_slice( $lines, -$this->max_events );
 			}
 
-			rewind( $fp );
-			ftruncate( $fp, 0 );
-			fwrite( $fp, implode( "\n", $lines ) . "\n" );
-			fflush( $fp );
-			flock( $fp, LOCK_UN );
+			$payload  = implode( "\n", $lines ) . "\n";
+			$tmp_path = $path . '.tmp.' . bin2hex( random_bytes( 6 ) );
+
+			if ( ! $this->write_atomic_replacement( $tmp_path, $path, $payload ) ) {
+				return false;
+			}
+
+			return true;
 		} finally {
-			fclose( $fp );
+			flock( $lock_fp, LOCK_UN );
+			fclose( $lock_fp );
 		}
-
-		@chmod( $path, 0600 );
-
-		return true;
 	}
 
 	/**
-	 * Fetch recent history records in reverse chronological order.
+	 * Fetch recent history records in reverse chronological order by event timestamp.
 	 *
 	 * @param int         $limit          Maximum records to return.
 	 * @param string|null $command_filter Optional command prefix filter.
 	 * @return array<int, HistoryRecord>
 	 */
 	public function recent( int $limit = 20, ?string $command_filter = null ): array {
-		$limit   = max( 1, min( 1000, $limit ) );
-		$records = array_reverse( $this->load_all() );
+		$limit = max( 1, min( 1000, $limit ) );
+		$all   = $this->load_all();
+
+		$indexed = [];
+		foreach ( $all as $index => $record ) {
+			$indexed[] = [
+				'index'  => $index,
+				'record' => $record,
+			];
+		}
+
+		usort(
+			$indexed,
+			static function ( array $a, array $b ): int {
+				$cmp = $b['record']['recorded_at'] <=> $a['record']['recorded_at'];
+				if ( 0 !== $cmp ) {
+					return $cmp;
+				}
+
+				$ts_cmp = strcmp( $b['record']['timestamp'], $a['record']['timestamp'] );
+				if ( 0 !== $ts_cmp ) {
+					return $ts_cmp;
+				}
+
+				return $b['index'] <=> $a['index'];
+			}
+		);
+
+		$records = array_map(
+			static fn ( array $item ): array => $item['record'],
+			$indexed
+		);
 
 		if ( null !== $command_filter && '' !== trim( $command_filter ) ) {
 			$prefix  = strtolower( trim( $command_filter ) );
@@ -201,29 +247,122 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	}
 
 	/**
-	 * Delete all local history events and return how many were removed.
+	 * Delete all local history events and return how many were removed, or false on failure.
 	 *
-	 * @return int
+	 * @return int|false
 	 */
-	public function clear(): int {
+	public function clear(): int|false {
 		$path = $this->get_file_path();
 		if ( ! is_file( $path ) ) {
 			return 0;
 		}
 
-		$count = $this->count();
-		@unlink( $path );
+		$lock_fp = @fopen( $this->get_lock_path(), 'c+b' );
+		if ( false === $lock_fp ) {
+			return false;
+		}
 
-		return $count;
+		try {
+			if ( ! flock( $lock_fp, LOCK_EX ) ) {
+				return false;
+			}
+
+			clearstatcache( true, $path );
+			if ( ! is_file( $path ) ) {
+				return 0;
+			}
+
+			$count = count( $this->read_records_unlocked( $path ) );
+			if ( ! @unlink( $path ) ) {
+				return false;
+			}
+
+			return $count;
+		} finally {
+			flock( $lock_fp, LOCK_UN );
+			fclose( $lock_fp );
+		}
 	}
 
 	/**
-	 * Load all valid history records from `history.jsonl`.
+	 * Write a complete payload to a temporary file, flush it, and atomically rename into place.
+	 *
+	 * @param string $tmp_path  Temporary file path in the same directory.
+	 * @param string $dest_path Destination history file path.
+	 * @param string $payload   Complete serialized JSONL payload.
+	 * @return bool
+	 */
+	private function write_atomic_replacement( string $tmp_path, string $dest_path, string $payload ): bool {
+		$tmp_fp = @fopen( $tmp_path, 'wb' );
+		if ( false === $tmp_fp ) {
+			return false;
+		}
+
+		$written = false;
+		$flushed = false;
+
+		try {
+			$expected_bytes = strlen( $payload );
+			$bytes          = @fwrite( $tmp_fp, $payload );
+			$written        = false !== $bytes && $bytes === $expected_bytes;
+			if ( $written ) {
+				$flushed = @fflush( $tmp_fp );
+			}
+		} finally {
+			fclose( $tmp_fp );
+		}
+
+		if ( ! $written || ! $flushed ) {
+			@unlink( $tmp_path );
+			return false;
+		}
+
+		@chmod( $tmp_path, 0600 );
+
+		if ( ! @rename( $tmp_path, $dest_path ) ) {
+			@unlink( $tmp_path );
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Load all valid history records from `history.jsonl` under a shared lock.
 	 *
 	 * @return array<int, HistoryRecord>
 	 */
 	private function load_all(): array {
 		$path = $this->get_file_path();
+		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
+			return [];
+		}
+
+		$lock_path = $this->get_lock_path();
+		$lock_fp   = is_dir( $this->directory ) ? @fopen( $lock_path, 'c+b' ) : false;
+		if ( false === $lock_fp ) {
+			return $this->read_records_unlocked( $path );
+		}
+
+		try {
+			if ( ! flock( $lock_fp, LOCK_SH ) ) {
+				return $this->read_records_unlocked( $path );
+			}
+
+			return $this->read_records_unlocked( $path );
+		} finally {
+			flock( $lock_fp, LOCK_UN );
+			fclose( $lock_fp );
+		}
+	}
+
+	/**
+	 * Read and parse all valid history records from disk (caller holds appropriate lock).
+	 *
+	 * @param string $path History JSONL path.
+	 * @return array<int, HistoryRecord>
+	 */
+	private function read_records_unlocked( string $path ): array {
 		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
 			return [];
 		}

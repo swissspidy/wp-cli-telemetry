@@ -64,13 +64,22 @@ final class CommandInspectorTest extends TestCase {
 	}
 
 	public function test_classifies_composer_bundle_vs_separate_official_package(): void {
-		$this->temp_dir = sys_get_temp_dir() . '/wp-cli-inspector-' . bin2hex( random_bytes( 6 ) );
-		$vendor_dir     = $this->temp_dir . '/vendor';
-		$bundle_dir     = $vendor_dir . '/wp-cli/wp-cli-bundle';
-		$wp_cli_root    = $vendor_dir . '/wp-cli/wp-cli';
+		$raw_temp_dir = sys_get_temp_dir() . '/wp-cli-inspector-' . bin2hex( random_bytes( 6 ) );
+		mkdir( $raw_temp_dir, 0700, true );
+		$real_temp_dir  = realpath( $raw_temp_dir );
+		$this->temp_dir = false !== $real_temp_dir ? $real_temp_dir : $raw_temp_dir;
+
+		$vendor_dir  = $this->temp_dir . '/vendor';
+		$bundle_dir  = $vendor_dir . '/wp-cli/wp-cli-bundle';
+		$wp_cli_root = $vendor_dir . '/wp-cli/wp-cli';
+		$core_src    = $vendor_dir . '/wp-cli/core-command/src';
 
 		mkdir( $bundle_dir, 0700, true );
 		mkdir( $wp_cli_root, 0700, true );
+		mkdir( $core_src, 0700, true );
+
+		$core_file = $core_src . '/Core_Command.php';
+		file_put_contents( $core_file, "<?php\n" );
 
 		file_put_contents(
 			$bundle_dir . '/composer.json',
@@ -86,7 +95,7 @@ final class CommandInspectorTest extends TestCase {
 		);
 
 		$bundled = CommandInspector::classify_source_file(
-			$vendor_dir . '/wp-cli/core-command/src/Core_Command.php',
+			$core_file,
 			$wp_cli_root
 		);
 		$this->assertSame( CoreCommands::ORIGIN_BUNDLED, $bundled['origin'] );
@@ -123,6 +132,16 @@ final class CommandInspectorTest extends TestCase {
 		);
 		$this->assertSame( CoreCommands::ORIGIN_OFFICIAL_PACKAGE, $forced_not_bundled['origin'] );
 		$this->assertSame( 'wp-cli/doctor-command', $forced_not_bundled['package'] );
+	}
+
+	public function test_nested_custom_composite_with_core_local_name_is_classified_as_custom(): void {
+		$root   = new \WP_CLI\Dispatcher\RootCommand();
+		$agency = new \WP_CLI\Dispatcher\CompositeCommand( $root, 'agency', new \WP_CLI\DocParser( '' ) );
+		$plugin = new \WP_CLI\Dispatcher\CompositeCommand( $agency, 'plugin', new \WP_CLI\DocParser( '' ) );
+
+		$info = CommandInspector::inspect( $plugin );
+		$this->assertSame( CoreCommands::ORIGIN_CUSTOM, $info['origin'] );
+		$this->assertNull( $info['package'] );
 	}
 
 	private function remove_directory( string $dir ): void {

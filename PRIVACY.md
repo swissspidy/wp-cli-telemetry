@@ -77,6 +77,7 @@ Only populated when a command actually loads WordPress (this package never trigg
 - Flag or option values (passwords, API keys, tokens, file paths, domains)
 - File paths, working directories, or `$HOME` paths
 - Hostnames, SSH connection strings, alias names, or site URLs
-- Custom/third-party command names or third-party WP-CLI package names
+- Custom/third-party command names (unless explicitly opted in via `include_custom_commands`)
+- Third-party WP-CLI package names
 - `wp telemetry` commands or shell tab-completion invocations (`wp cli completions`)
 - Error messages or stack traces

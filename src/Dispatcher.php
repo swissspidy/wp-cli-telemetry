@@ -41,42 +41,45 @@ final class Dispatcher {
 	 *
 	 * @param Event  $event  Telemetry event to send.
 	 * @param Config $config Active telemetry configuration.
-	 * @return void
+	 * @return bool True if delivered (sync/file) or queued for background delivery (async), false otherwise.
 	 */
-	public function dispatch( Event $event, Config $config ): void {
-		if ( ! $config->enabled || ! $config->is_transport_configured() ) {
-			return;
+	public function dispatch( Event $event, Config $config ): bool {
+		if ( ! $config->enabled || ( null === $this->transport && ! $config->is_transport_configured() ) ) {
+			return false;
 		}
 
-		if ( Config::TRANSPORT_NULL === $config->transport ) {
-			return;
+		if ( Config::TRANSPORT_NULL === $config->transport && null === $this->transport ) {
+			return false;
 		}
 
 		// File transport is local disk I/O only — no need to queue and spawn a worker.
 		if ( Config::TRANSPORT_FILE === $config->transport && null === $this->transport ) {
-			$this->resolve_transport( $config )->send( [ $event ] );
-			return;
+			return $this->resolve_transport( $config )->send( [ $event ] )->success;
 		}
 
 		if ( Config::MODE_SYNC === $config->mode ) {
-			$this->storage->enqueue( $event );
-			$this->flush_now( $config );
-			return;
+			if ( ! $this->storage->enqueue( $event ) ) {
+				return false;
+			}
+
+			return $this->flush_now( $config )->success;
 		}
 
 		// Async mode: append to queue and trigger a detached background flush if due.
 		if ( ! $this->storage->enqueue( $event ) ) {
-			return;
+			return false;
 		}
 
 		if ( ! $this->should_spawn_worker( $config ) ) {
-			return;
+			return true;
 		}
 
 		if ( ! $this->spawn_background_worker( $config ) ) {
 			// Graceful fallback when proc_open is disabled.
-			$this->flush_now( $config );
+			return $this->flush_now( $config )->success;
 		}
+
+		return true;
 	}
 
 	/**

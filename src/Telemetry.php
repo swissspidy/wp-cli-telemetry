@@ -548,12 +548,13 @@ final class Telemetry {
 				]
 			);
 
-			if ( $config->local_history ) {
-				$this->create_history_store( $config )->record( $event, $will_deliver );
+			$dispatched = false;
+			if ( $will_deliver ) {
+				$dispatched = $this->create_dispatcher( $config )->dispatch( $event, $config );
 			}
 
-			if ( $will_deliver ) {
-				$this->create_dispatcher( $config )->dispatch( $event, $config );
+			if ( $config->local_history ) {
+				$this->create_history_store( $config )->record( $event, $dispatched );
 			}
 		} catch ( \Throwable $e ) {
 			if ( class_exists( 'WP_CLI' ) ) {
@@ -627,6 +628,7 @@ final class Telemetry {
 				$subcommand  = $command->find_subcommand( $probe );
 
 				if ( false === $subcommand ) {
+					$found = false;
 					break;
 				}
 
@@ -752,9 +754,10 @@ final class Telemetry {
 			return 'error';
 		}
 
-		// Help_Command::__invoke() calls `exit;` immediately after printing help (before `after_invoke:help`).
+		// Local Help_Command::__invoke() calls `exit;` immediately after printing help (before `after_invoke:help`).
 		// When the requested help topic is not found, it returns normally so Runner can call WP_CLI::error().
-		if ( 'help' === $this->command_path ) {
+		// Remote `--ssh` invocations never execute Help_Command locally, so they use `$this->completed_cleanly`.
+		if ( Event::NAME_COMMAND_EXECUTED === $this->event_name && 'help' === $this->command_path ) {
 			return ( $this->command_invoked && ! $this->completed_cleanly ) ? 'success' : 'error';
 		}
 
@@ -780,7 +783,7 @@ final class Telemetry {
 			return 'unknown_command';
 		}
 
-		if ( 'help' === $this->command_path && $this->completed_cleanly ) {
+		if ( Event::NAME_COMMAND_EXECUTED === $this->event_name && 'help' === $this->command_path && $this->completed_cleanly ) {
 			return 'unknown_command';
 		}
 

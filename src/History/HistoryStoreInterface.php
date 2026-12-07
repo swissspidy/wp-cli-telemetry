@@ -96,9 +96,9 @@ interface HistoryStoreInterface {
 	public function count(): int;
 
 	/**
-	 * Delete all local history events and return how many were removed.
+	 * Delete all local history events and return how many were removed, or false on failure.
 	 *
-	 * @return int
+	 * @return int|false
 	 */
-	public function clear(): int;
+	public function clear(): int|false;
 }

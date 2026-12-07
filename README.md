@@ -9,7 +9,7 @@ Installing this WP-CLI package lets users:
 ## Requirements
 
 - PHP `>= 8.0`
-- WP-CLI `^2.5 || ^3.0`
+- WP-CLI `^3.0`
 - Zero third-party runtime dependencies (`ext-curl` recommended with PHP streams fallback; `ext-pdo_sqlite` recommended for local stats with JSONL fallback)
 
 ## Installation
@@ -60,7 +60,7 @@ telemetry:
     Authorization: Bearer your-token
 ```
 
-For local auditing or offline pipelines, you can also use `transport: file` (appends JSONL to a `0600` file) or `transport: null` (local-only mode with zero network requests).
+For local auditing or offline pipelines, you can also use `transport: file` (appends JSONL to a `0600` file) or `transport: "null"` (local-only mode with zero network requests — quoted so YAML loads it as the string `"null"`).
 
 > **Tip for public community telemetry:** Don't embed a raw backend ingest token in a publicly distributed package. Point `endpoint` at an OpenTelemetry Collector or a lightweight reverse-proxy Worker that rate-limits traffic and injects your backend's `Authorization` header server-side.
 
