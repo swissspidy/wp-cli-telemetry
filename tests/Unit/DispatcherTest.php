@@ -55,7 +55,7 @@ final class DispatcherTest extends TestCase {
 		$storage    = new Storage( $this->temp_dir );
 		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
 		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
-		$dispatcher = new Dispatcher( $storage, $transport );
+		$dispatcher = new Dispatcher( $storage );
 
 		$config = Config::from_sources(
 			[
@@ -69,7 +69,7 @@ final class DispatcherTest extends TestCase {
 		);
 
 		$this->assertTrue( $storage->enqueue( $this->make_event( $storage ) ) );
-		$result = $dispatcher->flush_now( $config );
+		$result = $dispatcher->flush_now( $config, $transport );
 
 		$this->assertTrue( $result->success );
 		$this->assertSame( 1, $result->sent_count );
@@ -82,7 +82,7 @@ final class DispatcherTest extends TestCase {
 		$storage    = new Storage( $this->temp_dir );
 		$http       = new FakeHttpClient( [ new HttpResponse( 503, '', 'Service unavailable' ) ] );
 		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
-		$dispatcher = new Dispatcher( $storage, $transport );
+		$dispatcher = new Dispatcher( $storage );
 
 		$config = Config::from_sources(
 			[
@@ -96,7 +96,7 @@ final class DispatcherTest extends TestCase {
 		);
 
 		$this->assertTrue( $storage->enqueue( $this->make_event( $storage ) ) );
-		$result = $dispatcher->flush_now( $config );
+		$result = $dispatcher->flush_now( $config, $transport );
 
 		$this->assertFalse( $result->success );
 		$this->assertCount( 1, $http->requests );
@@ -120,7 +120,7 @@ final class DispatcherTest extends TestCase {
 			}
 		};
 
-		$dispatcher = new Dispatcher( $storage, $transport );
+		$dispatcher = new Dispatcher( $storage );
 		$config     = Config::from_sources(
 			[
 				'transport' => 'otlp',
@@ -136,7 +136,7 @@ final class DispatcherTest extends TestCase {
 
 		$threw = false;
 		try {
-			$dispatcher->flush_now( $config );
+			$dispatcher->flush_now( $config, $transport );
 		} catch ( \RuntimeException $e ) {
 			$threw = 'boom' === $e->getMessage();
 		}
@@ -209,7 +209,8 @@ final class DispatcherTest extends TestCase {
 
 		$config = Config::from_sources(
 			[
-				'transport' => 'null',
+				'transport' => 'otlp',
+				'endpoint'  => '',
 				'mode'      => 'async',
 			],
 			[],
@@ -235,6 +236,69 @@ final class DispatcherTest extends TestCase {
 		} finally {
 			$storage->release_flush_lock( $lock );
 		}
+	}
+
+	public function test_null_transport_blocks_programmatic_transport_override(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
+		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$dispatcher = new Dispatcher( $storage, $transport );
+
+		$config = Config::from_sources(
+			[
+				'transport' => 'null',
+				'mode'      => 'async',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$status = $dispatcher->dispatch( $this->make_event( $storage ), $config );
+
+		$this->assertSame( Dispatcher::STATUS_LOCAL_ONLY, $status );
+		$this->assertCount( 0, $http->requests );
+		$this->assertSame( 'null', $dispatcher->resolve_transport( $config )->get_name() );
+	}
+
+	public function test_flush_now_does_not_drain_shared_queue_into_constructor_override(): void {
+		$storage    = new Storage( $this->temp_dir );
+		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
+		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$dispatcher = new Dispatcher( $storage, $transport );
+
+		$unconfigured_otlp = Config::from_sources(
+			[
+				'transport' => 'otlp',
+				'endpoint'  => '',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$this->assertTrue( $storage->enqueue( $this->make_event( $storage ) ) );
+
+		$result = $dispatcher->flush_now( $unconfigured_otlp );
+
+		$this->assertFalse( $result->success );
+		$this->assertCount( 0, $http->requests );
+		$this->assertSame( 1, $storage->get_queue_count() );
+
+		$null_config = Config::from_sources(
+			[
+				'transport' => 'null',
+			],
+			[],
+			[],
+			$this->temp_dir
+		);
+
+		$null_result = $dispatcher->flush_now( $null_config );
+
+		$this->assertFalse( $null_result->success );
+		$this->assertCount( 0, $http->requests );
+		$this->assertSame( 1, $storage->get_queue_count() );
 	}
 
 	public function test_sync_dispatch_returns_queued_when_flush_lock_is_held(): void {

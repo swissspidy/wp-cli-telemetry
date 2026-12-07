@@ -566,7 +566,11 @@ final class TelemetryCommand extends WP_CLI_Command {
 			);
 		}
 
-		if ( ! $config->is_transport_configured() && null === $telemetry->get_custom_transport() ) {
+		if ( Config::TRANSPORT_NULL === $config->transport ) {
+			WP_CLI::error( 'Telemetry transport is set to "null" (local-only); queued events cannot be flushed remotely.' );
+		}
+
+		if ( ! $config->is_transport_configured() ) {
 			WP_CLI::error(
 				sprintf( 'Telemetry transport "%s" is not configured. Check `wp telemetry status`.', $config->transport )
 			);
@@ -766,6 +770,12 @@ final class TelemetryCommand extends WP_CLI_Command {
 	private function describe_status( Config $config ): string {
 		if ( ! $config->enabled ) {
 			return $config->disabled_reason ?? 'Disabled';
+		}
+
+		if ( Config::TRANSPORT_NULL === $config->transport ) {
+			return $config->local_history
+				? 'Local-only (transport set to "null"; recording local history only)'
+				: 'Local-only (transport set to "null")';
 		}
 
 		if ( null === Telemetry::instance()->get_custom_transport() && ! $config->will_deliver_events() ) {

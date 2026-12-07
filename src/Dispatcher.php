@@ -68,7 +68,7 @@ final class Dispatcher {
 	 * @return string One of `Dispatcher::STATUS_*`.
 	 */
 	public function dispatch( Event $event, Config $config ): string {
-		if ( ! $config->enabled ) {
+		if ( ! $config->enabled || Config::TRANSPORT_NULL === $config->transport ) {
 			return self::STATUS_LOCAL_ONLY;
 		}
 
@@ -80,7 +80,7 @@ final class Dispatcher {
 				: self::STATUS_FAILED;
 		}
 
-		if ( ! $config->is_transport_configured() || Config::TRANSPORT_NULL === $config->transport ) {
+		if ( ! $config->is_transport_configured() ) {
 			return self::STATUS_LOCAL_ONLY;
 		}
 
@@ -129,16 +129,24 @@ final class Dispatcher {
 	/**
 	 * Synchronously drain and deliver all queued events under an exclusive flush lock.
 	 *
-	 * Undelivered events are safely re-queued for a future retry.
+	 * The shared queue only holds events intended for the built-in configured transport,
+	 * so constructor-level custom transport overrides are never used to drain it unless
+	 * explicitly passed via the `$transport` parameter. Undelivered events are safely
+	 * re-queued for a future retry.
 	 *
 	 * @param Config                  $config    Active telemetry configuration.
-	 * @param TransportInterface|null $transport Optional transport override.
+	 * @param TransportInterface|null $transport Optional explicit per-call transport override.
 	 * @return TransportResult
 	 */
 	public function flush_now( Config $config, ?TransportInterface $transport = null ): TransportResult {
-		$override = $transport ?? $this->transport;
-		if ( null === $override && ! $config->is_transport_configured() ) {
-			return new TransportResult( false, 0, 0, '', 'Telemetry transport is not configured.' );
+		if ( null === $transport ) {
+			if ( Config::TRANSPORT_NULL === $config->transport ) {
+				return new TransportResult( false, 0, 0, '', 'Telemetry transport is set to "null" (local-only).' );
+			}
+
+			if ( ! $config->is_transport_configured() ) {
+				return new TransportResult( false, 0, 0, '', 'Telemetry transport is not configured.' );
+			}
 		}
 
 		$lock = $this->storage->acquire_flush_lock();
@@ -152,7 +160,7 @@ final class Dispatcher {
 				return new TransportResult( true, 0 );
 			}
 
-			$active_transport = $override ?? $this->resolve_transport( $config );
+			$active_transport = $transport ?? TransportFactory::create( $config );
 
 			try {
 				$result = $active_transport->send( $events );
@@ -177,11 +185,13 @@ final class Dispatcher {
 	/**
 	 * Resolve the active transport instance.
 	 *
+	 * Explicit `null` (local-only) transport takes precedence over programmatic overrides.
+	 *
 	 * @param Config $config Telemetry configuration.
 	 * @return TransportInterface
 	 */
 	public function resolve_transport( Config $config ): TransportInterface {
-		if ( null !== $this->transport ) {
+		if ( null !== $this->transport && Config::TRANSPORT_NULL !== $config->transport ) {
 			return $this->transport;
 		}
 
