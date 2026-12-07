@@ -234,3 +234,80 @@ Feature: Manage and record anonymous WP-CLI telemetry
       """
       super_secret_value_12345
       """
+
+  Scenario: Support explicit opt-in mode, local-only enablement, and OTEL_RESOURCE_ATTRIBUTES
+    Given an empty directory
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 OTEL_RESOURCE_ATTRIBUTES="deployment.environment=staging,cloud.provider=acme-host" wp telemetry status`
+    Then STDOUT should be a table containing rows:
+      | setting             | value                                                     |
+      | enabled             | no                                                        |
+      | require_opt_in      | yes                                                       |
+      | resource_attributes | deployment.environment=staging, cloud.provider=acme-host |
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 WP_CLI_TELEMETRY_TRANSPORT=file WP_CLI_TELEMETRY_ENDPOINT={RUN_DIR}/blocked-before-opt-in.jsonl WP_CLI_TELEMETRY_MODE=sync wp cli version`
+    Then the blocked-before-opt-in.jsonl file should not exist
+
+    When I try `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 WP_CLI_TELEMETRY_TRANSPORT=otlp wp telemetry enable --local-only`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      Cannot enable `--local-only` while `WP_CLI_TELEMETRY_TRANSPORT` is set to "otlp"
+      """
+
+    When I try `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 WP_CLI_TELEMETRY_LOCAL_HISTORY=0 wp telemetry enable --local-only`
+    Then the return code should be 0
+    And STDOUT should contain:
+      """
+      Success: Anonymous WP-CLI telemetry is enabled in local-only mode
+      """
+    And STDERR should contain:
+      """
+      Local history is disabled by configuration
+      """
+
+    # Bare `wp telemetry enable` preserves a previously saved `--local-only` preference.
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry enable`
+    Then STDOUT should contain:
+      """
+      Success: Anonymous WP-CLI telemetry is enabled in local-only mode
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry status`
+    Then STDOUT should be a table containing rows:
+      | setting   | value |
+      | enabled   | yes   |
+      | transport | null  |
+
+    When I try `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_API_KEY=secret-token wp telemetry enable --endpoint=http://collector.example.com`
+    Then the return code should be 1
+    And STDERR should contain:
+      """
+      Refusing to save an unencrypted `http://` endpoint
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 wp telemetry enable --endpoint=https://otlp.example.com`
+    Then STDOUT should contain:
+      """
+      Success: Anonymous WP-CLI telemetry is enabled.
+      """
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1 OTEL_RESOURCE_ATTRIBUTES="deployment.environment=production,cloud.provider=acme-host" wp telemetry status`
+    Then STDOUT should be a table containing rows:
+      | setting   | value                    |
+      | enabled   | yes                      |
+      | status    | Active                   |
+      | transport | otlp                     |
+      | endpoint  | https://otlp.example.com |
+
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state OTEL_RESOURCE_ATTRIBUTES="deployment.environment=production,cloud.provider=acme-host" wp telemetry preview --command="cli version" --wire`
+    Then STDOUT should contain:
+      """
+      "deployment.environment"
+      """
+    And STDOUT should contain:
+      """
+      "acme-host"
+      """
+
+

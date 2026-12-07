@@ -11,6 +11,7 @@ namespace WP_CLI\Telemetry\Transport;
 
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\Http\HttpClientInterface;
+use WP_CLI\Telemetry\PrivacySanitizer;
 use WP_CLI\Telemetry\Telemetry;
 
 /**
@@ -57,6 +58,13 @@ final class OtlpTransport implements TransportInterface {
 	private const SEVERITY_ERROR = 17;
 
 	/**
+	 * Sanitized custom OpenTelemetry resource attributes.
+	 *
+	 * @var array<string, string>
+	 */
+	private array $resource_attributes;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param HttpClientInterface   $http_client                 HTTP client.
@@ -66,6 +74,7 @@ final class OtlpTransport implements TransportInterface {
 	 * @param string                $api_key                     Optional bearer token fallback when Authorization header is unset.
 	 * @param float                 $timeout                     HTTP timeout in seconds.
 	 * @param bool                  $endpoint_is_signal_specific Whether endpoint already includes the exact signal path.
+	 * @param array<string, string> $resource_attributes         Additional sanitized OTel resource attributes (e.g. from OTEL_RESOURCE_ATTRIBUTES).
 	 */
 	public function __construct(
 		private HttpClientInterface $http_client,
@@ -74,8 +83,11 @@ final class OtlpTransport implements TransportInterface {
 		private array $headers = [],
 		private string $api_key = '',
 		private float $timeout = 2.0,
-		private bool $endpoint_is_signal_specific = false
-	) {}
+		private bool $endpoint_is_signal_specific = false,
+		array $resource_attributes = []
+	) {
+		$this->resource_attributes = PrivacySanitizer::sanitize_resource_attributes( $resource_attributes );
+	}
 
 	/**
 	 * Return transport name.
@@ -101,7 +113,17 @@ final class OtlpTransport implements TransportInterface {
 			return new TransportResult( false, 0, 0, '', 'OTLP endpoint is not configured.' );
 		}
 
-		$url         = $this->build_request_url();
+		$url = $this->build_request_url();
+		if ( self::is_insecure_credentialed_request( $url, $this->headers, $this->api_key ) ) {
+			return new TransportResult(
+				false,
+				0,
+				0,
+				'',
+				'Refusing to send OTLP credentials over unencrypted HTTP. Use HTTPS or a credential-free local collector.'
+			);
+		}
+
 		$headers     = $this->build_request_headers();
 		$sent_total  = 0;
 		$last_status = 0;
@@ -199,6 +221,70 @@ final class OtlpTransport implements TransportInterface {
 		}
 
 		return $headers;
+	}
+
+	/**
+	 * Determine whether sending credentials or custom headers to the given URL would transmit them over plaintext HTTP.
+	 *
+	 * Rejects `http://` destinations whenever a bearer `api_key`, embedded URL credentials,
+	 * sensitive/authentication headers, or any custom header on a non-loopback `http://` host
+	 * are configured (while keeping HTTPS and credential-free loopback collectors allowed).
+	 *
+	 * @param string                $url     Target endpoint URL.
+	 * @param array<string, string> $headers Custom OTLP headers.
+	 * @param string                $api_key Optional bearer API key.
+	 * @return bool
+	 */
+	public static function is_insecure_credentialed_request( string $url, array $headers, string $api_key ): bool {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Runs in standalone worker without WordPress.
+		$scheme = strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) );
+		if ( 'http' !== $scheme ) {
+			return false;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Runs in standalone worker without WordPress.
+		if ( '' !== (string) parse_url( $url, PHP_URL_USER ) || '' !== (string) parse_url( $url, PHP_URL_PASS ) ) {
+			return true;
+		}
+
+		if ( '' !== trim( $api_key ) ) {
+			return true;
+		}
+
+		if ( [] !== $headers && ! self::is_loopback_url( $url ) ) {
+			return true;
+		}
+
+		foreach ( array_keys( $headers ) as $header_name ) {
+			$lower = strtolower( trim( $header_name ) );
+			if (
+				'authorization' === $lower
+				|| 'proxy-authorization' === $lower
+				|| 'x-honeycomb-team' === $lower
+				|| PrivacySanitizer::looks_sensitive_key( $lower )
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Check whether a URL points to a loopback interface (`localhost`, `127.0.0.0/8`, or `::1`).
+	 *
+	 * @param string $url Target endpoint URL.
+	 * @return bool
+	 */
+	public static function is_loopback_url( string $url ): bool {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Runs in standalone worker without WordPress.
+		$host = strtolower( trim( (string) parse_url( $url, PHP_URL_HOST ), '[] ' ) );
+
+		if ( 'localhost' === $host || '::1' === $host ) {
+			return true;
+		}
+
+		return str_starts_with( $host, '127.' ) && false !== filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 );
 	}
 
 	/**
@@ -365,30 +451,33 @@ final class OtlpTransport implements TransportInterface {
 	private function build_resource_attributes( Event $event ): array {
 		$env = $event->environment;
 
-		$raw = [
-			'service.name'                    => 'wp-cli',
-			'service.version'                 => $env['wp_cli_version'],
-			'service.instance.id'             => $event->client_id,
-			'telemetry.sdk.name'              => 'wp-cli-telemetry',
-			'telemetry.sdk.language'          => 'php',
-			'telemetry.sdk.version'           => $env['telemetry_version'],
-			'process.runtime.name'            => 'php',
-			'process.runtime.version'         => $env['php_version'],
-			'os.type'                         => strtolower( $env['os'] ),
-			'host.arch'                       => $env['os_arch'],
-			'wp_cli.install_type'             => $env['wp_cli_install_type'],
-			'wp_cli.shell'                    => $env['shell'],
-			'wp_cli.is_interactive'           => $env['is_interactive'],
-			'wp_cli.ci.enabled'               => $env['is_ci'],
-			'wp_cli.ci.provider'              => $env['ci_provider'],
-			'wp_cli.container'                => $env['is_container'],
-			'wp_cli.dev_environment'          => $env['dev_environment'],
-			'wp_cli.packages.installed_count' => $env['installed_packages_count'],
-			'wp_cli.packages.official'        => $env['official_packages'],
-			'php.minor_version'               => $env['php_minor_version'],
-			'php.sapi'                        => $env['php_sapi'],
-			'php.memory_limit'                => $env['php_memory_limit'],
-		];
+		$raw = array_merge(
+			$this->resource_attributes,
+			[
+				'service.name'                    => 'wp-cli',
+				'service.version'                 => $env['wp_cli_version'],
+				'service.instance.id'             => $event->client_id,
+				'telemetry.sdk.name'              => 'wp-cli-telemetry',
+				'telemetry.sdk.language'          => 'php',
+				'telemetry.sdk.version'           => $env['telemetry_version'],
+				'process.runtime.name'            => 'php',
+				'process.runtime.version'         => $env['php_version'],
+				'os.type'                         => strtolower( $env['os'] ),
+				'host.arch'                       => $env['os_arch'],
+				'wp_cli.install_type'             => $env['wp_cli_install_type'],
+				'wp_cli.shell'                    => $env['shell'],
+				'wp_cli.is_interactive'           => $env['is_interactive'],
+				'wp_cli.ci.enabled'               => $env['is_ci'],
+				'wp_cli.ci.provider'              => $env['ci_provider'],
+				'wp_cli.container'                => $env['is_container'],
+				'wp_cli.dev_environment'          => $env['dev_environment'],
+				'wp_cli.packages.installed_count' => $env['installed_packages_count'],
+				'wp_cli.packages.official'        => $env['official_packages'],
+				'php.minor_version'               => $env['php_minor_version'],
+				'php.sapi'                        => $env['php_sapi'],
+				'php.memory_limit'                => $env['php_memory_limit'],
+			]
+		);
 
 		return $this->encode_attributes( $raw );
 	}

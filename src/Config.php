@@ -94,6 +94,8 @@ final class Config {
 	 * @param string                $history_driver                   Local history backend ("auto", "sqlite", or "jsonl").
 	 * @param int                   $history_retention_days           Number of days to retain local history events.
 	 * @param int                   $history_max_events               Maximum events retained in local history.
+	 * @param array<string, string> $resource_attributes              Custom OpenTelemetry resource attributes (e.g. from OTEL_RESOURCE_ATTRIBUTES).
+	 * @param bool                  $require_opt_in                   Whether explicit user opt-in is required before collecting or sending telemetry.
 	 */
 	public function __construct(
 		public bool $enabled,
@@ -113,7 +115,9 @@ final class Config {
 		public bool $local_history = true,
 		public string $history_driver = self::HISTORY_DRIVER_AUTO,
 		public int $history_retention_days = self::DEFAULT_HISTORY_RETENTION_DAYS,
-		public int $history_max_events = self::DEFAULT_HISTORY_MAX_EVENTS
+		public int $history_max_events = self::DEFAULT_HISTORY_MAX_EVENTS,
+		public array $resource_attributes = [],
+		public bool $require_opt_in = false
 	) {}
 
 	/**
@@ -146,13 +150,20 @@ final class Config {
 			$default_dir ?? self::detect_default_storage_dir()
 		);
 
-		$transport = strtolower(
-			self::resolve_string(
-				$get_env( 'WP_CLI_TELEMETRY_TRANSPORT' ),
-				$yaml_config['transport'] ?? null,
-				self::DEFAULT_TRANSPORT
-			)
-		);
+		$env_transport = $get_env( 'WP_CLI_TELEMETRY_TRANSPORT' );
+		if ( null !== $env_transport && '' !== trim( $env_transport ) ) {
+			$transport = strtolower( trim( $env_transport ) );
+		} elseif ( array_key_exists( 'local_only', $local_config ) && self::to_bool( $local_config['local_only'] ) ) {
+			$transport = self::TRANSPORT_NULL;
+		} else {
+			$transport = strtolower(
+				self::resolve_string(
+					null,
+					$yaml_config['transport'] ?? null,
+					self::DEFAULT_TRANSPORT
+				)
+			);
+		}
 
 		if ( ! in_array( $transport, [ self::TRANSPORT_OTLP, self::TRANSPORT_FILE, self::TRANSPORT_NULL ], true ) ) {
 			$transport = self::DEFAULT_TRANSPORT;
@@ -189,13 +200,21 @@ final class Config {
 			}
 		}
 
+		$local_endpoint = self::TRANSPORT_OTLP === $transport
+			&& isset( $local_config['endpoint'] )
+			&& is_string( $local_config['endpoint'] )
+			&& '' !== trim( $local_config['endpoint'] )
+			? trim( $local_config['endpoint'] )
+			: self::DEFAULT_ENDPOINT;
+
 		$endpoint = self::resolve_string(
 			$env_endpoint,
 			$yaml_config['endpoint'] ?? null,
-			self::DEFAULT_ENDPOINT
+			$local_endpoint
 		);
 
-		$otlp_headers = self::resolve_otlp_headers( $get_env, $yaml_config, $otlp_signal );
+		$otlp_headers        = self::resolve_otlp_headers( $get_env, $yaml_config, $otlp_signal );
+		$resource_attributes = self::resolve_resource_attributes( $get_env, $yaml_config );
 
 		$api_key = self::resolve_string(
 			$get_env( 'WP_CLI_TELEMETRY_API_KEY' ),
@@ -270,6 +289,12 @@ final class Config {
 			? max( 10, min( 100000, (int) $max_history_raw ) )
 			: self::DEFAULT_HISTORY_MAX_EVENTS;
 
+		$require_opt_in = self::resolve_bool(
+			$get_env( 'WP_CLI_TELEMETRY_REQUIRE_OPT_IN' ),
+			$yaml_config['require_opt_in'] ?? null,
+			false
+		);
+
 		// Determine enabled state and reason.
 		$enabled         = true;
 		$disabled_reason = null;
@@ -296,6 +321,17 @@ final class Config {
 			$disabled_reason = 'Disabled locally via `wp telemetry disable`.';
 		}
 
+		if ( $enabled && $require_opt_in ) {
+			$env_enabled   = $get_env( 'WP_CLI_TELEMETRY_ENABLED' );
+			$opted_in_env  = null !== $env_enabled && self::is_truthy( $env_enabled );
+			$opted_in_file = array_key_exists( 'enabled', $local_config ) && true === self::to_bool( $local_config['enabled'] );
+
+			if ( ! $opted_in_env && ! $opted_in_file ) {
+				$enabled         = false;
+				$disabled_reason = 'Opt-in required. Run `wp telemetry enable` to opt in.';
+			}
+		}
+
 		return new self(
 			$enabled,
 			$disabled_reason,
@@ -314,7 +350,9 @@ final class Config {
 			$local_history,
 			$history_driver,
 			$history_retention_days,
-			$history_max_events
+			$history_max_events,
+			$resource_attributes,
+			$require_opt_in
 		);
 	}
 
@@ -360,6 +398,7 @@ final class Config {
 			'otlp_signal'                      => $this->otlp_signal,
 			'otlp_headers'                     => $this->otlp_headers,
 			'otlp_endpoint_is_signal_specific' => $this->otlp_endpoint_is_signal_specific,
+			'resource_attributes'              => $this->resource_attributes,
 		];
 	}
 
@@ -379,6 +418,13 @@ final class Config {
 			}
 		}
 
+		$resource_attributes = [];
+		if ( isset( $data['resource_attributes'] ) && is_array( $data['resource_attributes'] ) ) {
+			/** @var array<string, mixed> $raw_resource_attrs */
+			$raw_resource_attrs  = $data['resource_attributes'];
+			$resource_attributes = PrivacySanitizer::sanitize_resource_attributes( $raw_resource_attrs );
+		}
+
 		return new self(
 			true,
 			null,
@@ -393,7 +439,12 @@ final class Config {
 			isset( $data['max_queue_size'] ) && is_numeric( $data['max_queue_size'] ) ? (int) $data['max_queue_size'] : self::DEFAULT_MAX_QUEUE_SIZE,
 			isset( $data['otlp_signal'] ) && is_string( $data['otlp_signal'] ) ? $data['otlp_signal'] : self::DEFAULT_OTLP_SIGNAL,
 			$otlp_headers,
-			isset( $data['otlp_endpoint_is_signal_specific'] ) && (bool) $data['otlp_endpoint_is_signal_specific']
+			isset( $data['otlp_endpoint_is_signal_specific'] ) && (bool) $data['otlp_endpoint_is_signal_specific'],
+			true,
+			self::HISTORY_DRIVER_AUTO,
+			self::DEFAULT_HISTORY_RETENTION_DAYS,
+			self::DEFAULT_HISTORY_MAX_EVENTS,
+			$resource_attributes
 		);
 	}
 
@@ -463,6 +514,49 @@ final class Config {
 		}
 
 		return $headers;
+	}
+
+	/**
+	 * Resolve sanitized OpenTelemetry resource attributes from YAML and environment variables.
+	 *
+	 * Precedence (highest to lowest):
+	 * 1. `WP_CLI_TELEMETRY_RESOURCE_ATTRIBUTES`
+	 * 2. `OTEL_RESOURCE_ATTRIBUTES`
+	 * 3. `telemetry.resource_attributes` in `wp-cli.yml`
+	 *
+	 * @param callable(string): ?string $get_env     Environment variable getter.
+	 * @param array<string, mixed>      $yaml_config YAML telemetry section.
+	 * @return array<string, string>
+	 */
+	private static function resolve_resource_attributes( callable $get_env, array $yaml_config ): array {
+		$attributes = [];
+
+		if ( isset( $yaml_config['resource_attributes'] ) ) {
+			if ( is_string( $yaml_config['resource_attributes'] ) ) {
+				$attributes = array_merge( $attributes, OtlpTransport::parse_headers_string( $yaml_config['resource_attributes'] ) );
+			} elseif ( is_array( $yaml_config['resource_attributes'] ) ) {
+				foreach ( $yaml_config['resource_attributes'] as $name => $value ) {
+					if ( is_string( $name ) && is_scalar( $value ) ) {
+						$trimmed_name = trim( $name );
+						if ( '' !== $trimmed_name ) {
+							$attributes[ $trimmed_name ] = (string) $value;
+						}
+					}
+				}
+			}
+		}
+
+		$otel_resource = $get_env( 'OTEL_RESOURCE_ATTRIBUTES' );
+		if ( null !== $otel_resource && '' !== trim( $otel_resource ) ) {
+			$attributes = array_merge( $attributes, OtlpTransport::parse_headers_string( $otel_resource ) );
+		}
+
+		$wp_cli_resource = $get_env( 'WP_CLI_TELEMETRY_RESOURCE_ATTRIBUTES' );
+		if ( null !== $wp_cli_resource && '' !== trim( $wp_cli_resource ) ) {
+			$attributes = array_merge( $attributes, OtlpTransport::parse_headers_string( $wp_cli_resource ) );
+		}
+
+		return PrivacySanitizer::sanitize_resource_attributes( $attributes );
 	}
 
 	/**

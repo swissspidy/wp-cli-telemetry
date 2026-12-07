@@ -15,10 +15,11 @@ namespace WP_CLI\Telemetry;
  */
 final class Storage {
 
-	private const CONFIG_FILENAME = 'config.json';
-	private const QUEUE_FILENAME  = 'queue.jsonl';
-	private const LOCK_FILENAME   = 'flush.lock';
-	private const WORKER_FILENAME = 'worker-config.json';
+	private const CONFIG_FILENAME      = 'config.json';
+	private const CONFIG_LOCK_FILENAME = 'config.lock';
+	private const QUEUE_FILENAME       = 'queue.jsonl';
+	private const LOCK_FILENAME        = 'flush.lock';
+	private const WORKER_FILENAME      = 'worker-config.json';
 
 	/**
 	 * Constructor.
@@ -47,6 +48,15 @@ final class Storage {
 	 */
 	public function get_config_path(): string {
 		return rtrim( $this->directory, '/\\' ) . '/' . self::CONFIG_FILENAME;
+	}
+
+	/**
+	 * Return the path to the local config.json lock file.
+	 *
+	 * @return string
+	 */
+	public function get_config_lock_path(): string {
+		return rtrim( $this->directory, '/\\' ) . '/' . self::CONFIG_LOCK_FILENAME;
 	}
 
 	/**
@@ -127,17 +137,27 @@ final class Storage {
 	 */
 	public function get_or_create_client_id(): string {
 		$config = $this->read_config();
-		if (
-			isset( $config['client_id'] )
-			&& is_string( $config['client_id'] )
-			&& 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $config['client_id'] )
-		) {
-			return $config['client_id'];
+		if ( $this->has_valid_client_id( $config ) ) {
+			/** @var string $existing_id */
+			$existing_id = $config['client_id'];
+			return $existing_id;
 		}
 
-		$client_id           = Event::generate_uuid_v4();
-		$config['client_id'] = $client_id;
-		$this->write_config( $config );
+		$client_id = Event::generate_uuid_v4();
+
+		$this->mutate_config(
+			function ( array $current ) use ( &$client_id ): array {
+				if ( $this->has_valid_client_id( $current ) ) {
+					/** @var string $existing */
+					$existing  = $current['client_id'];
+					$client_id = $existing;
+					return $current;
+				}
+
+				$current['client_id'] = $client_id;
+				return $current;
+			}
+		);
 
 		return $client_id;
 	}
@@ -148,10 +168,14 @@ final class Storage {
 	 * @return string The new client ID.
 	 */
 	public function reset_client_id(): string {
-		$config              = $this->read_config();
-		$client_id           = Event::generate_uuid_v4();
-		$config['client_id'] = $client_id;
-		$this->write_config( $config );
+		$client_id = Event::generate_uuid_v4();
+
+		$this->mutate_config(
+			static function ( array $current ) use ( $client_id ): array {
+				$current['client_id'] = $client_id;
+				return $current;
+			}
+		);
 
 		return $client_id;
 	}
@@ -163,10 +187,31 @@ final class Storage {
 	 * @return bool
 	 */
 	public function set_enabled( bool $enabled ): bool {
-		$config            = $this->read_config();
-		$config['enabled'] = $enabled;
+		return $this->update_config( [ 'enabled' => $enabled ] );
+	}
 
-		return $this->write_config( $config );
+	/**
+	 * Atomically merge updated keys and remove unset keys in local config.json
+	 * under an exclusive file lock to prevent lost updates across concurrent processes.
+	 *
+	 * @param array<string, mixed> $updates    Key-value pairs to merge into config.json.
+	 * @param array<int, string>   $unset_keys Keys to remove from config.json.
+	 * @return bool
+	 */
+	public function update_config( array $updates, array $unset_keys = [] ): bool {
+		return $this->mutate_config(
+			static function ( array $config ) use ( $updates, $unset_keys ): array {
+				foreach ( $unset_keys as $key ) {
+					unset( $config[ $key ] );
+				}
+
+				foreach ( $updates as $key => $value ) {
+					$config[ $key ] = $value;
+				}
+
+				return $config;
+			}
+		);
 	}
 
 	/**
@@ -184,16 +229,27 @@ final class Storage {
 	}
 
 	/**
-	 * Record the Unix timestamp of a flush attempt.
+	 * Record the Unix timestamp of a flush attempt without overwriting concurrent preference updates.
 	 *
 	 * @param int|null $timestamp Unix timestamp (defaults to current time).
 	 * @return bool
 	 */
 	public function record_flush_time( ?int $timestamp = null ): bool {
-		$config                  = $this->read_config();
-		$config['last_flush_at'] = $timestamp ?? time();
+		return $this->update_config( [ 'last_flush_at' => $timestamp ?? time() ] );
+	}
 
-		return $this->write_config( $config );
+	/**
+	 * Return the monotonic epoch counter incremented each time clear_queue() runs.
+	 *
+	 * @return int
+	 */
+	public function get_queue_clear_epoch(): int {
+		$config = $this->read_config();
+		if ( isset( $config['queue_clear_epoch'] ) && is_int( $config['queue_clear_epoch'] ) ) {
+			return $config['queue_clear_epoch'];
+		}
+
+		return 0;
 	}
 
 	/**
@@ -214,6 +270,18 @@ final class Storage {
 		}
 
 		return $this->atomic_write( $this->get_worker_config_path(), $encoded );
+	}
+
+	/**
+	 * Remove the persisted worker configuration snapshot if present.
+	 *
+	 * @return void
+	 */
+	public function clear_worker_config(): void {
+		$path = $this->get_worker_config_path();
+		if ( is_file( $path ) ) {
+			@unlink( $path );
+		}
 	}
 
 	/**
@@ -239,6 +307,52 @@ final class Storage {
 
 		/** @var array<string, mixed> $decoded */
 		return Config::from_worker_array( $decoded );
+	}
+
+	/**
+	 * Execute a read-modify-write update on config.json while holding an exclusive lock.
+	 *
+	 * @param callable(array<string, mixed>): array<string, mixed> $mutator Transformation callback.
+	 * @return bool
+	 */
+	private function mutate_config( callable $mutator ): bool {
+		if ( ! $this->ensure_directory() ) {
+			return false;
+		}
+
+		$lock_path = $this->get_config_lock_path();
+		$fp        = @fopen( $lock_path, 'c+b' );
+		if ( false === $fp ) {
+			return false;
+		}
+
+		@chmod( $lock_path, 0600 );
+
+		try {
+			if ( ! flock( $fp, LOCK_EX ) ) {
+				return false;
+			}
+
+			$current = $this->read_config();
+			$updated = $mutator( $current );
+
+			return $this->write_config( $updated );
+		} finally {
+			flock( $fp, LOCK_UN );
+			fclose( $fp );
+		}
+	}
+
+	/**
+	 * Check whether a decoded config array contains a valid UUIDv4 client_id.
+	 *
+	 * @param array<string, mixed> $config Decoded config.json array.
+	 * @return bool
+	 */
+	private function has_valid_client_id( array $config ): bool {
+		return isset( $config['client_id'] )
+			&& is_string( $config['client_id'] )
+			&& 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $config['client_id'] );
 	}
 
 	/**
@@ -300,24 +414,47 @@ final class Storage {
 	 * @return array<int, Event>
 	 */
 	public function drain_queue(): array {
+		return $this->drain_queue_with_epoch()['events'];
+	}
+
+	/**
+	 * Atomically capture the queue clear epoch and drain all valid events under the same queue lock.
+	 *
+	 * Coordinates with clear_queue() (which bumps queue_clear_epoch under the same queue LOCK_EX)
+	 * so post-clear events can never be tagged with a pre-clear epoch.
+	 *
+	 * @return array{events: array<int, Event>, clear_epoch: int}
+	 */
+	public function drain_queue_with_epoch(): array {
 		$path = $this->get_queue_path();
 		if ( ! is_file( $path ) ) {
-			return [];
+			return [
+				'events'      => [],
+				'clear_epoch' => $this->get_queue_clear_epoch(),
+			];
 		}
 
 		$fp = @fopen( $path, 'r+b' );
 		if ( false === $fp ) {
-			return [];
+			return [
+				'events'      => [],
+				'clear_epoch' => $this->get_queue_clear_epoch(),
+			];
 		}
 
-		$events = [];
+		$events      = [];
+		$clear_epoch = 0;
 
 		try {
 			if ( ! flock( $fp, LOCK_EX ) ) {
-				return [];
+				return [
+					'events'      => [],
+					'clear_epoch' => $this->get_queue_clear_epoch(),
+				];
 			}
 
-			$contents = stream_get_contents( $fp );
+			$clear_epoch = $this->get_queue_clear_epoch();
+			$contents    = stream_get_contents( $fp );
 			rewind( $fp );
 			ftruncate( $fp, 0 );
 			fflush( $fp );
@@ -348,16 +485,24 @@ final class Storage {
 			fclose( $fp );
 		}
 
-		return $events;
+		return [
+			'events'      => $events,
+			'clear_epoch' => $clear_epoch,
+		];
 	}
 
 	/**
 	 * Re-prepend undelivered events back into the queue (respecting max_queue_size).
 	 *
-	 * @param array<int, Event> $events Events that could not be delivered.
+	 * When `$expected_clear_epoch` is provided, verifies under the same exclusive queue lock
+	 * used by `clear_queue()` that no purge occurred since the batch was drained; if the epoch
+	 * changed, skips requeuing so purged events are never restored.
+	 *
+	 * @param array<int, Event> $events               Events that could not be delivered.
+	 * @param int|null          $expected_clear_epoch Optional queue clear epoch observed when draining.
 	 * @return bool
 	 */
-	public function requeue( array $events ): bool {
+	public function requeue( array $events, ?int $expected_clear_epoch = null ): bool {
 		if ( [] === $events ) {
 			return true;
 		}
@@ -372,9 +517,16 @@ final class Storage {
 			return false;
 		}
 
+		$locked = false;
+
 		try {
 			if ( ! flock( $fp, LOCK_EX ) ) {
 				return false;
+			}
+			$locked = true;
+
+			if ( null !== $expected_clear_epoch && $this->get_queue_clear_epoch() !== $expected_clear_epoch ) {
+				return true;
 			}
 
 			$existing_raw   = stream_get_contents( $fp );
@@ -402,8 +554,10 @@ final class Storage {
 				fwrite( $fp, implode( "\n", $merged ) . "\n" );
 			}
 			fflush( $fp );
-			flock( $fp, LOCK_UN );
 		} finally {
+			if ( $locked ) {
+				flock( $fp, LOCK_UN );
+			}
 			fclose( $fp );
 		}
 
@@ -441,6 +595,10 @@ final class Storage {
 	public function clear_queue(): int|false {
 		$path = $this->get_queue_path();
 		if ( ! is_file( $path ) ) {
+			if ( is_dir( $this->directory ) && ! $this->bump_queue_clear_epoch() ) {
+				return false;
+			}
+
 			return 0;
 		}
 
@@ -448,6 +606,8 @@ final class Storage {
 		if ( false === $fp ) {
 			return false;
 		}
+
+		$cleared = 0;
 
 		try {
 			if ( ! flock( $fp, LOCK_EX ) ) {
@@ -459,11 +619,16 @@ final class Storage {
 				return false;
 			}
 
+			// Persist the clear epoch under the queue lock before truncating so any concurrent
+			// drain_queue_with_epoch() is strictly ordered and epoch persistence failure aborts cleanly.
+			if ( ! $this->bump_queue_clear_epoch() ) {
+				return false;
+			}
+
 			if ( ! rewind( $fp ) || ! ftruncate( $fp, 0 ) || ! fflush( $fp ) ) {
 				return false;
 			}
 
-			$count = 0;
 			if ( '' !== trim( $contents ) ) {
 				foreach ( explode( "\n", trim( $contents ) ) as $line ) {
 					$trimmed = trim( $line );
@@ -479,18 +644,36 @@ final class Storage {
 					try {
 						/** @var array<string, mixed> $decoded */
 						Event::from_array( $decoded );
-						++$count;
+						++$cleared;
 					} catch ( \InvalidArgumentException ) {
 						continue;
 					}
 				}
 			}
-
-			return $count;
 		} finally {
 			flock( $fp, LOCK_UN );
 			fclose( $fp );
 		}
+
+		return $cleared;
+	}
+
+	/**
+	 * Atomically increment the queue_clear_epoch counter in config.json.
+	 *
+	 * @return bool
+	 */
+	private function bump_queue_clear_epoch(): bool {
+		return $this->mutate_config(
+			static function ( array $config ): array {
+				$current                     = isset( $config['queue_clear_epoch'] ) && is_int( $config['queue_clear_epoch'] )
+					? $config['queue_clear_epoch']
+					: 0;
+				$config['queue_clear_epoch'] = $current + 1;
+
+				return $config;
+			}
+		);
 	}
 
 	/**

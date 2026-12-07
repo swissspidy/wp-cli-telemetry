@@ -4,16 +4,16 @@
 
 ## Opt-in & Opt-out Controls
 
-- **Opt-in by installation:** Telemetry only runs if you explicitly install this package (e.g. via `wp package install`). Uninstalling the package completely removes all telemetry code.
-- **Local-only by default without an endpoint:** Until an OTLP endpoint is configured, no network requests are sent—events are recorded only in your local rolling history store (`~/.wp-cli/telemetry/history.sqlite` or `history.jsonl`, mode `0600`) so you can inspect `wp telemetry stats` and `wp telemetry log`.
+- **Opt-in by installation (or explicit `require_opt_in`):** Telemetry only runs if you install this package (e.g. via `wp package install`). When pre-installed by a hosting provider with `require_opt_in: true` (`WP_CLI_TELEMETRY_REQUIRE_OPT_IN=1`), nothing is collected or sent until you explicitly run `wp telemetry enable` (or set `WP_CLI_TELEMETRY_ENABLED=1`). Uninstalling the package completely removes all telemetry code.
+- **Local-only mode:** Until an OTLP endpoint is configured—or whenever you run `wp telemetry enable --local-only` or set `WP_CLI_TELEMETRY_TRANSPORT=null`—no network requests are sent; events are recorded only in your local rolling history store (`~/.wp-cli/telemetry/history.sqlite` or `history.jsonl`, mode `0600`) so you can inspect `wp telemetry stats` and `wp telemetry log` (with the exception of `WP_CLI_TELEMETRY_TRANSPORT=file`, which also appends JSON Lines to `<storage_dir>/events.jsonl` or the configured `WP_CLI_TELEMETRY_ENDPOINT` file path while still sending no network requests). Note that setting `WP_CLI_TELEMETRY_TRANSPORT=otlp` (with an endpoint) in the environment takes precedence over a saved `--local-only` preference (`wp telemetry enable --local-only` refuses to save opt-in while a conflicting `WP_CLI_TELEMETRY_TRANSPORT` env var is set); setting `WP_CLI_TELEMETRY_TRANSPORT=null` forces the `null` transport and preserves the no-network guarantee.
 - **Standard environment opt-outs:** Setting `DO_NOT_TRACK=1` (per [donottrack.sh](https://donottrack.sh/)) or `WP_CLI_TELEMETRY_DISABLED=1` immediately disables upstream export, local recording, and manual `wp telemetry flush` / `wp telemetry test` sends.
 - **Per-project or global opt-out:** Set `telemetry: { enabled: false }` in `wp-cli.yml` or `~/.wp-cli/config.yml`, or run `wp telemetry disable`.
-- **Full transparency:** Run `wp telemetry preview --wire` to inspect the exact OTLP/HTTP JSON payload before sending anything, or `wp telemetry log` to audit recent anonymized events stored locally.
+- **Full transparency:** Run `wp telemetry preview --wire` to inspect the exact wire payload before sending anything, or `wp telemetry log` to audit recent anonymized events stored locally. When `transport` is `null` (local-only mode), run `WP_CLI_TELEMETRY_TRANSPORT=otlp wp telemetry preview --wire` to inspect the exact OTLP/HTTP JSON payload (including any configured `OTEL_RESOURCE_ATTRIBUTES`) without sending any event.
 - **Anonymous identifier rotation:** Run `wp telemetry reset-id` to generate a new random UUIDv4 client ID at any time.
 
 ## What Is Collected
 
-Every event uses schema version `1` and contains only the following technical, non-identifying fields:
+Every event uses schema version `1` and contains only the following technical, non-identifying fields (plus optional operator-configured OpenTelemetry resource attributes from `WP_CLI_TELEMETRY_RESOURCE_ATTRIBUTES`, which takes precedence over `OTEL_RESOURCE_ATTRIBUTES` and `telemetry.resource_attributes`; these are filtered by key name to drop sensitive keys like `token`, `secret`, `key`, `password`, or `email`, stripped of control characters, capped in UTF-8 byte length/count, and prevented from overwriting built-in SDK attributes—attribute values themselves are not scanned for personal data, so operators should review inherited attributes before exporting):
 
 ### Event Envelope
 - `event_id`: Random UUIDv4 unique to the event.
@@ -72,6 +72,8 @@ Only populated when a command actually loads WordPress (this package never trigg
 - `site_count_bucket`: Coarse multisite range (`1`, `2-10`, `11-100`, `100+`)—only when multisite.
 
 ## What Is NEVER Collected
+
+The following data is never collected automatically by this package (note that operator-configured OpenTelemetry resource attribute values from `WP_CLI_TELEMETRY_RESOURCE_ATTRIBUTES`, `OTEL_RESOURCE_ATTRIBUTES`, or `telemetry.resource_attributes` are filtered by key name only and are not scanned for these values—operators should review configured resource attributes before exporting):
 
 - Positional argument values (usernames, emails, URLs, post content, SQL queries, plugin/theme names, option values)
 - Flag or option values (passwords, API keys, tokens, file paths, domains)

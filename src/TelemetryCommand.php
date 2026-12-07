@@ -68,12 +68,16 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$history   = $telemetry->create_history_store( $config );
 
 		$last_flush = $storage->get_last_flush_at();
-		$endpoint   = '' !== $config->endpoint ? $config->endpoint : '(not set)';
+		$endpoint   = '' !== $config->endpoint ? $this->redact_endpoint_credentials( $config->endpoint ) : '(not set)';
 
 		$rows = [
 			[
 				'setting' => 'enabled',
 				'value'   => $config->enabled ? 'yes' : 'no',
+			],
+			[
+				'setting' => 'require_opt_in',
+				'value'   => $config->require_opt_in ? 'yes' : 'no',
 			],
 			[
 				'setting' => 'status',
@@ -94,6 +98,10 @@ final class TelemetryCommand extends WP_CLI_Command {
 			[
 				'setting' => 'otlp_headers',
 				'value'   => $this->format_masked_headers( $config->otlp_headers ),
+			],
+			[
+				'setting' => 'resource_attributes',
+				'value'   => $this->format_resource_attributes( $config->resource_attributes ),
 			],
 			[
 				'setting' => 'api_key',
@@ -396,25 +404,117 @@ final class TelemetryCommand extends WP_CLI_Command {
 	/**
 	 * Enable anonymous telemetry collection locally.
 	 *
+	 * ## OPTIONS
+	 *
+	 * [--local-only]
+	 * : Enable local stats and audit logging only, without sending events remotely. Use `--no-local-only` to switch back to remote delivery.
+	 *
+	 * [--endpoint=<url>]
+	 * : Save an OTLP/HTTP collector endpoint URL in local preferences (`~/.wp-cli/telemetry/config.json`) and switch out of local-only mode.
+	 *
 	 * ## EXAMPLES
 	 *
+	 *     # Enable telemetry while preserving any existing local-only preference.
 	 *     $ wp telemetry enable
+	 *
+	 *     # Opt in to local stats and audit logging without remote network delivery.
+	 *     $ wp telemetry enable --local-only
+	 *
+	 *     # Switch back from local-only mode to the configured remote collector.
+	 *     $ wp telemetry enable --no-local-only
+	 *
+	 *     # Opt in and save a personal OTLP collector endpoint.
+	 *     $ wp telemetry enable --endpoint=https://otlp.example.com
 	 *
 	 * @param array<int, string>   $args       Positional arguments.
 	 * @param array<string, mixed> $assoc_args Associative arguments.
 	 * @return void
 	 */
 	public function enable( array $args, array $assoc_args ): void {
-		$telemetry = Telemetry::instance();
-		$storage   = $telemetry->create_storage();
+		$telemetry  = Telemetry::instance();
+		$storage    = $telemetry->create_storage();
+		$local_only = Utils\get_flag_value( $assoc_args, 'local-only', null );
+		$endpoint   = Utils\get_flag_value( $assoc_args, 'endpoint', null );
 
-		if ( ! $storage->set_enabled( true ) ) {
+		if ( true === $local_only && null !== $endpoint ) {
+			WP_CLI::error( 'Cannot combine `--local-only` with `--endpoint`.' );
+		}
+
+		// Refuse to save opt-in for `--local-only` when the environment explicitly forces a remote/file transport.
+		if ( true === $local_only ) {
+			$env_transport = getenv( 'WP_CLI_TELEMETRY_TRANSPORT' );
+			if ( false !== $env_transport && '' !== trim( $env_transport ) && Config::TRANSPORT_NULL !== strtolower( trim( $env_transport ) ) ) {
+				WP_CLI::error(
+					sprintf(
+						'Cannot enable `--local-only` while `WP_CLI_TELEMETRY_TRANSPORT` is set to "%s". Unset `WP_CLI_TELEMETRY_TRANSPORT` or set it to `null` first.',
+						trim( $env_transport )
+					)
+				);
+			}
+		}
+
+		$updates    = [ 'enabled' => true ];
+		$unset_keys = [];
+
+		if ( true === $local_only ) {
+			$updates['local_only'] = true;
+		} elseif ( false === $local_only || null !== $endpoint ) {
+			$unset_keys[] = 'local_only';
+		}
+
+		$requested_endpoint = null;
+		if ( null !== $endpoint ) {
+			$trimmed = is_string( $endpoint ) ? trim( $endpoint ) : '';
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Command runs @when before_wp_load before WordPress is loaded.
+			$scheme = strtolower( (string) parse_url( $trimmed, PHP_URL_SCHEME ) );
+			if ( '' === $trimmed || ! in_array( $scheme, [ 'http', 'https' ], true ) || false === filter_var( $trimmed, FILTER_VALIDATE_URL ) ) {
+				WP_CLI::error( 'Invalid `--endpoint` URL. Expected an `http://` or `https://` URL.' );
+			}
+
+			$current_config = $telemetry->resolve_config();
+			if ( \WP_CLI\Telemetry\Transport\OtlpTransport::is_insecure_credentialed_request( $trimmed, $current_config->otlp_headers, $current_config->api_key ) ) {
+				WP_CLI::error( 'Refusing to save an unencrypted `http://` endpoint while OTLP credentials or custom headers are configured. Use `https://` or a credential-free local collector.' );
+			}
+
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Command runs @when before_wp_load before WordPress is loaded.
+			if ( '' !== (string) parse_url( $trimmed, PHP_URL_USER ) || '' !== (string) parse_url( $trimmed, PHP_URL_PASS ) ) {
+				WP_CLI::error( 'Refusing to save an `--endpoint` URL with embedded credentials. Pass credentials via `OTEL_EXPORTER_OTLP_HEADERS` or `WP_CLI_TELEMETRY_API_KEY` instead.' );
+			}
+
+			$requested_endpoint  = $trimmed;
+			$updates['endpoint'] = $trimmed;
+		}
+
+		if ( ! $storage->update_config( $updates, $unset_keys ) ) {
 			WP_CLI::error( 'Failed to write telemetry configuration file.' );
+		}
+
+		if ( true === $local_only ) {
+			$storage->clear_worker_config();
 		}
 
 		$config = $telemetry->resolve_config();
 		if ( ! $config->enabled && null !== $config->disabled_reason ) {
 			WP_CLI::warning( 'Telemetry enabled locally, but still overridden: ' . $config->disabled_reason );
+			return;
+		}
+
+		if ( null !== $requested_endpoint && $config->endpoint !== $requested_endpoint ) {
+			WP_CLI::warning(
+				sprintf(
+					'Saved local endpoint "%s", but higher-precedence configuration currently sets endpoint to "%s".',
+					$this->redact_endpoint_credentials( $requested_endpoint ),
+					'' !== $config->endpoint ? $this->redact_endpoint_credentials( $config->endpoint ) : '(not set)'
+				)
+			);
+		}
+
+		if ( Config::TRANSPORT_NULL === $config->transport ) {
+			if ( ! $config->local_history ) {
+				WP_CLI::warning( 'Local history is disabled by configuration, so no local stats or audit log entries will be recorded.' );
+			}
+
+			WP_CLI::success( 'Anonymous WP-CLI telemetry is enabled in local-only mode (no remote delivery).' );
 			return;
 		}
 
@@ -445,6 +545,8 @@ final class TelemetryCommand extends WP_CLI_Command {
 		if ( ! $storage->set_enabled( false ) ) {
 			WP_CLI::error( 'Failed to write telemetry configuration file.' );
 		}
+
+		$storage->clear_worker_config();
 
 		$clear_queue = (bool) Utils\get_flag_value( $assoc_args, 'clear-queue', false );
 		if ( $clear_queue ) {
@@ -806,5 +908,67 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		return implode( ', ', $parts );
+	}
+
+	/**
+	 * Format custom OpenTelemetry resource attributes for terminal display.
+	 *
+	 * @param array<string, string> $attributes Sanitized resource attributes.
+	 * @return string
+	 */
+	private function format_resource_attributes( array $attributes ): string {
+		if ( [] === $attributes ) {
+			return '(none)';
+		}
+
+		$parts = [];
+		foreach ( $attributes as $name => $value ) {
+			$parts[] = $name . '=' . $value;
+		}
+
+		return implode( ', ', $parts );
+	}
+
+	/**
+	 * Redact embedded userinfo credentials from an endpoint URL before terminal display.
+	 *
+	 * @param string $endpoint Endpoint URL or file path.
+	 * @return string
+	 */
+	private function redact_endpoint_credentials( string $endpoint ): string {
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Command runs @when before_wp_load before WordPress is loaded.
+		$parts = parse_url( $endpoint );
+		if ( ! is_array( $parts ) || ( ! isset( $parts['user'] ) && ! isset( $parts['pass'] ) ) ) {
+			return $endpoint;
+		}
+
+		$sanitized = '';
+		if ( isset( $parts['scheme'] ) ) {
+			$sanitized .= $parts['scheme'] . '://';
+		}
+
+		$sanitized .= '***@';
+
+		if ( isset( $parts['host'] ) ) {
+			$sanitized .= $parts['host'];
+		}
+
+		if ( isset( $parts['port'] ) ) {
+			$sanitized .= ':' . $parts['port'];
+		}
+
+		if ( isset( $parts['path'] ) ) {
+			$sanitized .= $parts['path'];
+		}
+
+		if ( isset( $parts['query'] ) ) {
+			$sanitized .= '?' . $parts['query'];
+		}
+
+		if ( isset( $parts['fragment'] ) ) {
+			$sanitized .= '#' . $parts['fragment'];
+		}
+
+		return $sanitized;
 	}
 }

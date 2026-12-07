@@ -149,6 +149,92 @@ final class TransportTest extends TestCase {
 		);
 	}
 
+	public function test_otlp_includes_custom_resource_attributes_without_overriding_sdk_identity(): void {
+		$http      = new FakeHttpClient();
+		$transport = new OtlpTransport(
+			$http,
+			'https://otlp.example.com',
+			OtlpTransport::SIGNAL_TRACES,
+			[],
+			'',
+			2.0,
+			false,
+			[
+				'deployment.environment' => 'production',
+				'cloud.provider'         => 'acme-host',
+				'service.name'           => 'spoofed-service',
+				'auth.token'             => 'should-be-dropped',
+			]
+		);
+
+		$payload = $transport->format_payload( [ $this->make_event() ] );
+		$this->assertIsArray( $payload['resourceSpans'] );
+		$resource_span = $payload['resourceSpans'][0];
+		$this->assertIsArray( $resource_span );
+		$this->assertIsArray( $resource_span['resource'] );
+		$this->assertIsArray( $resource_span['resource']['attributes'] );
+
+		$attrs = $this->index_otlp_attributes( $resource_span['resource']['attributes'] );
+
+		$this->assertSame( [ 'stringValue' => 'production' ], $attrs['deployment.environment'] ?? null );
+		$this->assertSame( [ 'stringValue' => 'acme-host' ], $attrs['cloud.provider'] ?? null );
+		$this->assertSame( [ 'stringValue' => 'wp-cli' ], $attrs['service.name'] ?? null );
+		$this->assertArrayNotHasKey( 'auth.token', $attrs );
+	}
+
+	public function test_otlp_refuses_credentials_over_plaintext_http(): void {
+		$http = new FakeHttpClient(
+			[
+				new HttpResponse( 200, '{}' ),
+				new HttpResponse( 200, '{}' ),
+				new HttpResponse( 200, '{}' ),
+			]
+		);
+
+		$with_api_key = new OtlpTransport( $http, 'http://collector.example.com', OtlpTransport::SIGNAL_TRACES, [], 'secret-token' );
+		$res_api_key  = $with_api_key->send( [ $this->make_event() ] );
+		$this->assertFalse( $res_api_key->success );
+		$this->assertCount( 0, $http->requests );
+
+		$with_auth_header = new OtlpTransport(
+			$http,
+			'http://collector.example.com',
+			OtlpTransport::SIGNAL_TRACES,
+			[ 'Authorization' => 'Bearer secret-token' ]
+		);
+		$res_auth_header  = $with_auth_header->send( [ $this->make_event() ] );
+		$this->assertFalse( $res_auth_header->success );
+		$this->assertCount( 0, $http->requests );
+
+		// Any custom header (such as X-Signature) is also rejected over non-loopback http://.
+		$with_custom_header = new OtlpTransport(
+			$http,
+			'http://collector.example.com',
+			OtlpTransport::SIGNAL_TRACES,
+			[ 'X-Signature' => 'sig-123' ]
+		);
+		$res_custom_header  = $with_custom_header->send( [ $this->make_event() ] );
+		$this->assertFalse( $res_custom_header->success );
+		$this->assertCount( 0, $http->requests );
+
+		// Credential-free loopback HTTP collector remains allowed (including non-sensitive headers).
+		$loopback     = new OtlpTransport( $http, 'http://127.0.0.1:4318' );
+		$res_loopback = $loopback->send( [ $this->make_event() ] );
+		$this->assertTrue( $res_loopback->success );
+		$this->assertCount( 1, $http->requests );
+
+		$loopback_custom     = new OtlpTransport( $http, 'http://127.0.0.1:4318', OtlpTransport::SIGNAL_TRACES, [ 'X-Env' => 'local' ] );
+		$res_loopback_custom = $loopback_custom->send( [ $this->make_event() ] );
+		$this->assertTrue( $res_loopback_custom->success );
+		$this->assertCount( 2, $http->requests );
+
+		// Custom headers over HTTPS are allowed.
+		$https_custom     = new OtlpTransport( $http, 'https://collector.example.com', OtlpTransport::SIGNAL_TRACES, [ 'X-Signature' => 'sig-123' ] );
+		$res_https_custom = $https_custom->send( [ $this->make_event() ] );
+		$this->assertTrue( $res_https_custom->success );
+		$this->assertCount( 3, $http->requests );
+	}
+
 	public function test_file_and_null_transports(): void {
 		$file_path = $this->temp_dir . '/events.jsonl';
 		$file      = new FileTransport( $file_path );

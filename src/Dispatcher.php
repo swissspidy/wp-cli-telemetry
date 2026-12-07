@@ -155,7 +155,9 @@ final class Dispatcher {
 		}
 
 		try {
-			$events = $this->storage->drain_queue();
+			$drained            = $this->storage->drain_queue_with_epoch();
+			$clear_epoch_before = $drained['clear_epoch'];
+			$events             = $drained['events'];
 			if ( [] === $events ) {
 				return new TransportResult( true, 0 );
 			}
@@ -165,7 +167,7 @@ final class Dispatcher {
 			try {
 				$result = $active_transport->send( $events );
 			} catch ( \Throwable $e ) {
-				$this->storage->requeue( $events );
+				$this->storage->requeue( $events, $clear_epoch_before );
 				throw $e;
 			}
 
@@ -173,7 +175,7 @@ final class Dispatcher {
 				$this->storage->record_flush_time();
 			} elseif ( $result->sent_count < count( $events ) ) {
 				$remaining = array_slice( $events, $result->sent_count );
-				$this->storage->requeue( $remaining );
+				$this->storage->requeue( $remaining, $clear_epoch_before );
 			}
 
 			return $result;

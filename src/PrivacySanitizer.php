@@ -25,6 +25,21 @@ final class PrivacySanitizer {
 	private const MAX_FLAG_COUNT = 30;
 
 	/**
+	 * Maximum length of an OTLP resource attribute key.
+	 */
+	private const MAX_RESOURCE_ATTRIBUTE_KEY_LENGTH = 64;
+
+	/**
+	 * Maximum length of an OTLP resource attribute value.
+	 */
+	private const MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH = 128;
+
+	/**
+	 * Maximum number of custom OTLP resource attributes accepted from configuration.
+	 */
+	private const MAX_RESOURCE_ATTRIBUTE_COUNT = 20;
+
+	/**
 	 * Sanitize a resolved command path given its classified origin.
 	 *
 	 * Custom (non-official) commands are replaced with "custom" unless the user
@@ -381,6 +396,56 @@ final class PrivacySanitizer {
 	}
 
 	/**
+	 * Sanitize custom OpenTelemetry resource attributes (e.g. from `OTEL_RESOURCE_ATTRIBUTES`).
+	 *
+	 * Accepts standard dotted attribute keys (`deployment.environment`, `cloud.provider`, etc.),
+	 * strips control characters, drops keys that look sensitive (secrets, tokens, emails),
+	 * and caps attribute count and lengths.
+	 *
+	 * @param array<string, mixed> $attributes Raw resource attribute map.
+	 * @return array<string, string>
+	 */
+	public static function sanitize_resource_attributes( array $attributes ): array {
+		$sanitized = [];
+
+		foreach ( $attributes as $raw_key => $raw_value ) {
+			if ( ! is_scalar( $raw_value ) ) {
+				continue;
+			}
+
+			$key = trim( (string) $raw_key );
+			if (
+				'' === $key
+				|| strlen( $key ) > self::MAX_RESOURCE_ATTRIBUTE_KEY_LENGTH
+				|| 1 !== preg_match( '/^[a-zA-Z][a-zA-Z0-9._-]*$/', $key )
+				|| self::looks_sensitive_key( $key )
+			) {
+				continue;
+			}
+
+			$value = trim( (string) preg_replace( '/[\x00-\x1F\x7F]+/', '', (string) $raw_value ) );
+			if ( '' === $value || 1 !== preg_match( '//u', $value ) ) {
+				continue;
+			}
+
+			if ( strlen( $value ) > self::MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH ) {
+				$value = self::truncate_utf8_bytes( $value, self::MAX_RESOURCE_ATTRIBUTE_VALUE_LENGTH );
+				if ( '' === $value ) {
+					continue;
+				}
+			}
+
+			$sanitized[ $key ] = $value;
+
+			if ( count( $sanitized ) >= self::MAX_RESOURCE_ATTRIBUTE_COUNT ) {
+				break;
+			}
+		}
+
+		return $sanitized;
+	}
+
+	/**
 	 * Mask a secret value for safe display in CLI status output.
 	 *
 	 * @param string $secret Raw secret or API key.
@@ -419,12 +484,36 @@ final class PrivacySanitizer {
 	}
 
 	/**
-	 * Heuristic check for flag keys that look like secrets when no synopsis allowlist exists.
+	 * Truncate a valid UTF-8 string to at most `$max_bytes` bytes without splitting a multibyte character.
 	 *
-	 * @param string $key Candidate flag key.
+	 * @param string $value     Valid UTF-8 string.
+	 * @param int    $max_bytes Maximum byte length.
+	 * @return string
+	 */
+	private static function truncate_utf8_bytes( string $value, int $max_bytes ): string {
+		if ( strlen( $value ) <= $max_bytes ) {
+			return $value;
+		}
+
+		if ( function_exists( 'mb_strcut' ) ) {
+			return mb_strcut( $value, 0, $max_bytes, 'UTF-8' );
+		}
+
+		$truncated = substr( $value, 0, $max_bytes );
+		while ( '' !== $truncated && 1 !== preg_match( '//u', $truncated ) ) {
+			$truncated = substr( $truncated, 0, -1 );
+		}
+
+		return $truncated;
+	}
+
+	/**
+	 * Heuristic check for keys or headers that look like credentials or PII.
+	 *
+	 * @param string $key Candidate flag, attribute, or header key.
 	 * @return bool
 	 */
-	private static function looks_sensitive_key( string $key ): bool {
+	public static function looks_sensitive_key( string $key ): bool {
 		$lower = strtolower( $key );
 		foreach ( [ 'pass', 'secret', 'token', 'key', 'auth', 'pwd', 'cred', 'cookie', 'session', 'email' ] as $needle ) {
 			if ( str_contains( $lower, $needle ) ) {
