@@ -183,7 +183,13 @@ final class TransportTest extends TestCase {
 	}
 
 	public function test_otlp_refuses_credentials_over_plaintext_http(): void {
-		$http = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
+		$http = new FakeHttpClient(
+			[
+				new HttpResponse( 200, '{}' ),
+				new HttpResponse( 200, '{}' ),
+				new HttpResponse( 200, '{}' ),
+			]
+		);
 
 		$with_api_key = new OtlpTransport( $http, 'http://collector.example.com', OtlpTransport::SIGNAL_TRACES, [], 'secret-token' );
 		$res_api_key  = $with_api_key->send( [ $this->make_event() ] );
@@ -200,11 +206,33 @@ final class TransportTest extends TestCase {
 		$this->assertFalse( $res_auth_header->success );
 		$this->assertCount( 0, $http->requests );
 
-		// Credential-free loopback HTTP collector remains allowed.
+		// Any custom header (such as X-Signature) is also rejected over non-loopback http://.
+		$with_custom_header = new OtlpTransport(
+			$http,
+			'http://collector.example.com',
+			OtlpTransport::SIGNAL_TRACES,
+			[ 'X-Signature' => 'sig-123' ]
+		);
+		$res_custom_header  = $with_custom_header->send( [ $this->make_event() ] );
+		$this->assertFalse( $res_custom_header->success );
+		$this->assertCount( 0, $http->requests );
+
+		// Credential-free loopback HTTP collector remains allowed (including non-sensitive headers).
 		$loopback     = new OtlpTransport( $http, 'http://127.0.0.1:4318' );
 		$res_loopback = $loopback->send( [ $this->make_event() ] );
 		$this->assertTrue( $res_loopback->success );
 		$this->assertCount( 1, $http->requests );
+
+		$loopback_custom     = new OtlpTransport( $http, 'http://127.0.0.1:4318', OtlpTransport::SIGNAL_TRACES, [ 'X-Env' => 'local' ] );
+		$res_loopback_custom = $loopback_custom->send( [ $this->make_event() ] );
+		$this->assertTrue( $res_loopback_custom->success );
+		$this->assertCount( 2, $http->requests );
+
+		// Custom headers over HTTPS are allowed.
+		$https_custom     = new OtlpTransport( $http, 'https://collector.example.com', OtlpTransport::SIGNAL_TRACES, [ 'X-Signature' => 'sig-123' ] );
+		$res_https_custom = $https_custom->send( [ $this->make_event() ] );
+		$this->assertTrue( $res_https_custom->success );
+		$this->assertCount( 3, $http->requests );
 	}
 
 	public function test_file_and_null_transports(): void {

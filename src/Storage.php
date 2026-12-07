@@ -15,10 +15,11 @@ namespace WP_CLI\Telemetry;
  */
 final class Storage {
 
-	private const CONFIG_FILENAME = 'config.json';
-	private const QUEUE_FILENAME  = 'queue.jsonl';
-	private const LOCK_FILENAME   = 'flush.lock';
-	private const WORKER_FILENAME = 'worker-config.json';
+	private const CONFIG_FILENAME      = 'config.json';
+	private const CONFIG_LOCK_FILENAME = 'config.lock';
+	private const QUEUE_FILENAME       = 'queue.jsonl';
+	private const LOCK_FILENAME        = 'flush.lock';
+	private const WORKER_FILENAME      = 'worker-config.json';
 
 	/**
 	 * Constructor.
@@ -47,6 +48,15 @@ final class Storage {
 	 */
 	public function get_config_path(): string {
 		return rtrim( $this->directory, '/\\' ) . '/' . self::CONFIG_FILENAME;
+	}
+
+	/**
+	 * Return the path to the local config.json lock file.
+	 *
+	 * @return string
+	 */
+	public function get_config_lock_path(): string {
+		return rtrim( $this->directory, '/\\' ) . '/' . self::CONFIG_LOCK_FILENAME;
 	}
 
 	/**
@@ -127,17 +137,27 @@ final class Storage {
 	 */
 	public function get_or_create_client_id(): string {
 		$config = $this->read_config();
-		if (
-			isset( $config['client_id'] )
-			&& is_string( $config['client_id'] )
-			&& 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $config['client_id'] )
-		) {
-			return $config['client_id'];
+		if ( $this->has_valid_client_id( $config ) ) {
+			/** @var string $existing_id */
+			$existing_id = $config['client_id'];
+			return $existing_id;
 		}
 
-		$client_id           = Event::generate_uuid_v4();
-		$config['client_id'] = $client_id;
-		$this->write_config( $config );
+		$client_id = Event::generate_uuid_v4();
+
+		$this->mutate_config(
+			function ( array $current ) use ( &$client_id ): array {
+				if ( $this->has_valid_client_id( $current ) ) {
+					/** @var string $existing */
+					$existing  = $current['client_id'];
+					$client_id = $existing;
+					return $current;
+				}
+
+				$current['client_id'] = $client_id;
+				return $current;
+			}
+		);
 
 		return $client_id;
 	}
@@ -148,10 +168,14 @@ final class Storage {
 	 * @return string The new client ID.
 	 */
 	public function reset_client_id(): string {
-		$config              = $this->read_config();
-		$client_id           = Event::generate_uuid_v4();
-		$config['client_id'] = $client_id;
-		$this->write_config( $config );
+		$client_id = Event::generate_uuid_v4();
+
+		$this->mutate_config(
+			static function ( array $current ) use ( $client_id ): array {
+				$current['client_id'] = $client_id;
+				return $current;
+			}
+		);
 
 		return $client_id;
 	}
@@ -167,24 +191,27 @@ final class Storage {
 	}
 
 	/**
-	 * Atomically merge updated keys and remove unset keys in local config.json.
+	 * Atomically merge updated keys and remove unset keys in local config.json
+	 * under an exclusive file lock to prevent lost updates across concurrent processes.
 	 *
 	 * @param array<string, mixed> $updates    Key-value pairs to merge into config.json.
 	 * @param array<int, string>   $unset_keys Keys to remove from config.json.
 	 * @return bool
 	 */
 	public function update_config( array $updates, array $unset_keys = [] ): bool {
-		$config = $this->read_config();
+		return $this->mutate_config(
+			static function ( array $config ) use ( $updates, $unset_keys ): array {
+				foreach ( $unset_keys as $key ) {
+					unset( $config[ $key ] );
+				}
 
-		foreach ( $unset_keys as $key ) {
-			unset( $config[ $key ] );
-		}
+				foreach ( $updates as $key => $value ) {
+					$config[ $key ] = $value;
+				}
 
-		foreach ( $updates as $key => $value ) {
-			$config[ $key ] = $value;
-		}
-
-		return $this->write_config( $config );
+				return $config;
+			}
+		);
 	}
 
 	/**
@@ -202,16 +229,13 @@ final class Storage {
 	}
 
 	/**
-	 * Record the Unix timestamp of a flush attempt.
+	 * Record the Unix timestamp of a flush attempt without overwriting concurrent preference updates.
 	 *
 	 * @param int|null $timestamp Unix timestamp (defaults to current time).
 	 * @return bool
 	 */
 	public function record_flush_time( ?int $timestamp = null ): bool {
-		$config                  = $this->read_config();
-		$config['last_flush_at'] = $timestamp ?? time();
-
-		return $this->write_config( $config );
+		return $this->update_config( [ 'last_flush_at' => $timestamp ?? time() ] );
 	}
 
 	/**
@@ -232,6 +256,18 @@ final class Storage {
 		}
 
 		return $this->atomic_write( $this->get_worker_config_path(), $encoded );
+	}
+
+	/**
+	 * Remove the persisted worker configuration snapshot if present.
+	 *
+	 * @return void
+	 */
+	public function clear_worker_config(): void {
+		$path = $this->get_worker_config_path();
+		if ( is_file( $path ) ) {
+			@unlink( $path );
+		}
 	}
 
 	/**
@@ -257,6 +293,52 @@ final class Storage {
 
 		/** @var array<string, mixed> $decoded */
 		return Config::from_worker_array( $decoded );
+	}
+
+	/**
+	 * Execute a read-modify-write update on config.json while holding an exclusive lock.
+	 *
+	 * @param callable(array<string, mixed>): array<string, mixed> $mutator Transformation callback.
+	 * @return bool
+	 */
+	private function mutate_config( callable $mutator ): bool {
+		if ( ! $this->ensure_directory() ) {
+			return false;
+		}
+
+		$lock_path = $this->get_config_lock_path();
+		$fp        = @fopen( $lock_path, 'c+b' );
+		if ( false === $fp ) {
+			return false;
+		}
+
+		@chmod( $lock_path, 0600 );
+
+		try {
+			if ( ! flock( $fp, LOCK_EX ) ) {
+				return false;
+			}
+
+			$current = $this->read_config();
+			$updated = $mutator( $current );
+
+			return $this->write_config( $updated );
+		} finally {
+			flock( $fp, LOCK_UN );
+			fclose( $fp );
+		}
+	}
+
+	/**
+	 * Check whether a decoded config array contains a valid UUIDv4 client_id.
+	 *
+	 * @param array<string, mixed> $config Decoded config.json array.
+	 * @return bool
+	 */
+	private function has_valid_client_id( array $config ): bool {
+		return isset( $config['client_id'] )
+			&& is_string( $config['client_id'] )
+			&& 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $config['client_id'] );
 	}
 
 	/**

@@ -189,6 +189,7 @@ final class PrivacySanitizerTest extends TestCase {
 				'empty.value'            => "   \t\n ",
 				'long.value'             => str_repeat( 'a', 200 ),
 				'multibyte.value'        => str_repeat( 'é', 80 ),
+				'multibyte.boundary'     => str_repeat( 'a', 127 ) . 'é',
 				'invalid.utf8'           => "bad\xFF\xFEbytes",
 			]
 		);
@@ -200,6 +201,7 @@ final class PrivacySanitizerTest extends TestCase {
 				'cloud.region'           => 'us-east-1',
 				'long.value'             => str_repeat( 'a', 128 ),
 				'multibyte.value'        => str_repeat( 'é', 64 ),
+				'multibyte.boundary'     => str_repeat( 'a', 127 ),
 			],
 			$sanitized
 		);

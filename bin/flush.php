@@ -39,8 +39,13 @@ spl_autoload_register(
 );
 
 try {
-	$wp_cli_telemetry_storage = new \WP_CLI\Telemetry\Storage( $wp_cli_telemetry_storage_dir );
-	$wp_cli_telemetry_config  = $wp_cli_telemetry_storage->read_worker_config();
+	$wp_cli_telemetry_storage      = new \WP_CLI\Telemetry\Storage( $wp_cli_telemetry_storage_dir );
+	$wp_cli_telemetry_local_config = $wp_cli_telemetry_storage->read_config();
+	if ( isset( $wp_cli_telemetry_local_config['enabled'] ) && false === $wp_cli_telemetry_local_config['enabled'] ) {
+		exit( 0 );
+	}
+
+	$wp_cli_telemetry_config = $wp_cli_telemetry_storage->read_worker_config();
 
 	if ( null === $wp_cli_telemetry_config || ! $wp_cli_telemetry_config->is_transport_configured() ) {
 		exit( 0 );

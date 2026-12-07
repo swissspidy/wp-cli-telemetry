@@ -224,11 +224,11 @@ final class OtlpTransport implements TransportInterface {
 	}
 
 	/**
-	 * Determine whether sending credentials to the given URL would transmit them over plaintext HTTP.
+	 * Determine whether sending credentials or custom headers to the given URL would transmit them over plaintext HTTP.
 	 *
 	 * Rejects `http://` destinations whenever a bearer `api_key`, embedded URL credentials,
-	 * or sensitive/authentication headers are configured (while keeping HTTPS and
-	 * credential-free loopback collectors allowed).
+	 * sensitive/authentication headers, or any custom header on a non-loopback `http://` host
+	 * are configured (while keeping HTTPS and credential-free loopback collectors allowed).
 	 *
 	 * @param string                $url     Target endpoint URL.
 	 * @param array<string, string> $headers Custom OTLP headers.
@@ -248,6 +248,10 @@ final class OtlpTransport implements TransportInterface {
 		}
 
 		if ( '' !== trim( $api_key ) ) {
+			return true;
+		}
+
+		if ( [] !== $headers && ! self::is_loopback_url( $url ) ) {
 			return true;
 		}
 

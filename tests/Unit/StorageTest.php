@@ -137,6 +137,9 @@ final class StorageTest extends TestCase {
 		$this->assertSame( 'otlp_worker_secret', $restored->api_key );
 		$this->assertSame( 'https://otlp.example.com', $restored->endpoint );
 		$this->assertSame( 'logs', $restored->otlp_signal );
+
+		$storage->clear_worker_config();
+		$this->assertNull( $storage->read_worker_config() );
 	}
 
 	private function remove_directory( string $dir ): void {

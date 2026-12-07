@@ -96,11 +96,11 @@ wp telemetry enable --local-only
 wp telemetry enable --no-local-only
 ```
 
-Note: Setting `WP_CLI_TELEMETRY_TRANSPORT=otlp` in the environment overrides a saved `--local-only` preference (and `wp telemetry enable --local-only` refuses to opt in while a conflicting `WP_CLI_TELEMETRY_TRANSPORT` env var is set). Unset `WP_CLI_TELEMETRY_TRANSPORT` or set `WP_CLI_TELEMETRY_TRANSPORT=null` to guarantee local-only behavior. A bare `wp telemetry enable` preserves any previously saved `--local-only` choice.
+Note: Setting `WP_CLI_TELEMETRY_TRANSPORT=otlp` in the environment overrides a saved `--local-only` preference (and `wp telemetry enable --local-only` refuses to opt in while a conflicting `WP_CLI_TELEMETRY_TRANSPORT` env var is set). Unset `WP_CLI_TELEMETRY_TRANSPORT` or set `WP_CLI_TELEMETRY_TRANSPORT=null` to guarantee local-only behavior—and unset or change `WP_CLI_TELEMETRY_TRANSPORT=null` before running `wp telemetry enable --no-local-only` if you later want to restore remote delivery. A bare `wp telemetry enable` preserves any previously saved `--local-only` choice. Note also that a detached background flush worker already running before `wp telemetry enable --local-only` may still finish flushing previously queued events using its earlier transport snapshot (new commands will not queue or send remotely).
 
 For local auditing or offline pipelines, you can also use `transport: file` (appends JSONL to a `0600` file) or `transport: "null"` (local-only mode with zero network requests—quoted so YAML loads it as the string `"null"`).
 
-> **Tip for public community telemetry:** Do not embed a raw backend ingest token in a publicly distributed package. Point `endpoint` at an OpenTelemetry Collector or a lightweight reverse-proxy Worker that rate-limits traffic and injects your backend's `Authorization` header server-side. Sending credentials (`api_key`, URL credentials, or auth headers) over unencrypted `http://` is rejected; use `https://` or a credential-free loopback collector (`http://127.0.0.1:4318`).
+> **Tip for public community telemetry:** Do not embed a raw backend ingest token in a publicly distributed package. Point `endpoint` at an OpenTelemetry Collector or a lightweight reverse-proxy Worker that rate-limits traffic and injects your backend's `Authorization` header server-side. Sending credentials (`api_key`, URL credentials, or auth headers) over unencrypted `http://`—or any custom OTLP headers to a non-loopback `http://` endpoint—is rejected; use `https://` or a credential-free loopback collector (`http://127.0.0.1:4318`).
 
 ### Environment Variables Reference
 

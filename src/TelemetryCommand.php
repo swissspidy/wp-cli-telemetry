@@ -473,11 +473,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 
 			$current_config = $telemetry->resolve_config();
 			if ( \WP_CLI\Telemetry\Transport\OtlpTransport::is_insecure_credentialed_request( $trimmed, $current_config->otlp_headers, $current_config->api_key ) ) {
-				WP_CLI::error( 'Refusing to save an unencrypted `http://` endpoint while OTLP credentials (`api_key` or auth headers) are configured. Use `https://` or a credential-free local collector.' );
-			}
-
-			if ( 'http' === $scheme && ! \WP_CLI\Telemetry\Transport\OtlpTransport::is_loopback_url( $trimmed ) && [] !== $current_config->otlp_headers ) {
-				WP_CLI::error( 'Refusing to save a non-loopback `http://` endpoint while custom OTLP headers are configured. Use `https://` instead.' );
+				WP_CLI::error( 'Refusing to save an unencrypted `http://` endpoint while OTLP credentials or custom headers are configured. Use `https://` or a credential-free local collector.' );
 			}
 
 			$requested_endpoint  = $trimmed;
@@ -486,6 +482,10 @@ final class TelemetryCommand extends WP_CLI_Command {
 
 		if ( ! $storage->update_config( $updates, $unset_keys ) ) {
 			WP_CLI::error( 'Failed to write telemetry configuration file.' );
+		}
+
+		if ( true === $local_only ) {
+			$storage->clear_worker_config();
 		}
 
 		$config = $telemetry->resolve_config();
@@ -540,6 +540,8 @@ final class TelemetryCommand extends WP_CLI_Command {
 		if ( ! $storage->set_enabled( false ) ) {
 			WP_CLI::error( 'Failed to write telemetry configuration file.' );
 		}
+
+		$storage->clear_worker_config();
 
 		$clear_queue = (bool) Utils\get_flag_value( $assoc_args, 'clear-queue', false );
 		if ( $clear_queue ) {
