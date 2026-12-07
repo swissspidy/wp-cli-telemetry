@@ -58,11 +58,60 @@ final class OtlpTransport implements TransportInterface {
 	private const SEVERITY_ERROR = 17;
 
 	/**
+	 * HTTP client.
+	 *
+	 * @var HttpClientInterface
+	 */
+	private $http_client;
+
+	/**
+	 * OTLP endpoint URL.
+	 *
+	 * @var string
+	 */
+	private $endpoint;
+
+	/**
+	 * OTLP signal type ("traces" or "logs").
+	 *
+	 * @var string
+	 */
+	private $signal;
+
+	/**
+	 * Additional OTLP headers.
+	 *
+	 * @var array<string, string>
+	 */
+	private $headers;
+
+	/**
+	 * Optional bearer token fallback when Authorization header is unset.
+	 *
+	 * @var string
+	 */
+	private $api_key;
+
+	/**
+	 * HTTP timeout in seconds.
+	 *
+	 * @var float
+	 */
+	private $timeout;
+
+	/**
+	 * Whether endpoint already includes the exact signal path.
+	 *
+	 * @var bool
+	 */
+	private $endpoint_is_signal_specific;
+
+	/**
 	 * Sanitized custom OpenTelemetry resource attributes.
 	 *
 	 * @var array<string, string>
 	 */
-	private array $resource_attributes;
+	private $resource_attributes;
 
 	/**
 	 * Constructor.
@@ -77,16 +126,23 @@ final class OtlpTransport implements TransportInterface {
 	 * @param array<string, string> $resource_attributes         Additional sanitized OTel resource attributes (e.g. from OTEL_RESOURCE_ATTRIBUTES).
 	 */
 	public function __construct(
-		private HttpClientInterface $http_client,
-		private string $endpoint,
-		private string $signal = self::SIGNAL_TRACES,
-		private array $headers = [],
-		private string $api_key = '',
-		private float $timeout = 2.0,
-		private bool $endpoint_is_signal_specific = false,
+		HttpClientInterface $http_client,
+		string $endpoint,
+		string $signal = self::SIGNAL_TRACES,
+		array $headers = [],
+		string $api_key = '',
+		float $timeout = 2.0,
+		bool $endpoint_is_signal_specific = false,
 		array $resource_attributes = []
 	) {
-		$this->resource_attributes = PrivacySanitizer::sanitize_resource_attributes( $resource_attributes );
+		$this->http_client                 = $http_client;
+		$this->endpoint                    = $endpoint;
+		$this->signal                      = $signal;
+		$this->headers                     = $headers;
+		$this->api_key                     = $api_key;
+		$this->timeout                     = $timeout;
+		$this->endpoint_is_signal_specific = $endpoint_is_signal_specific;
+		$this->resource_attributes         = PrivacySanitizer::sanitize_resource_attributes( $resource_attributes );
 	}
 
 	/**
@@ -183,8 +239,8 @@ final class OtlpTransport implements TransportInterface {
 
 		if (
 			$this->endpoint_is_signal_specific
-			|| str_ends_with( $trimmed, '/v1/traces' )
-			|| str_ends_with( $trimmed, '/v1/logs' )
+			|| '/v1/traces' === substr( $trimmed, -10 )
+			|| '/v1/logs' === substr( $trimmed, -8 )
 		) {
 			return $trimmed;
 		}
@@ -284,7 +340,7 @@ final class OtlpTransport implements TransportInterface {
 			return true;
 		}
 
-		return str_starts_with( $host, '127.' ) && false !== filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 );
+		return 0 === strpos( $host, '127.' ) && false !== filter_var( $host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 );
 	}
 
 	/**
@@ -655,7 +711,7 @@ final class OtlpTransport implements TransportInterface {
 	private function timestamp_to_unix_nano( string $timestamp ): string {
 		try {
 			$dt = new \DateTimeImmutable( $timestamp );
-		} catch ( \Exception ) {
+		} catch ( \Exception $e ) {
 			$dt = new \DateTimeImmutable( 'now', new \DateTimeZone( 'UTC' ) );
 		}
 
@@ -675,7 +731,7 @@ final class OtlpTransport implements TransportInterface {
 		}
 
 		$end_int   = (int) $end_nano;
-		$delta_ns  = $duration_ms * 1_000_000;
+		$delta_ns  = $duration_ms * 1000000;
 		$start_int = max( 0, $end_int - $delta_ns );
 
 		return (string) $start_int;

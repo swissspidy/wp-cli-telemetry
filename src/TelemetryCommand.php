@@ -349,10 +349,12 @@ final class TelemetryCommand extends WP_CLI_Command {
 
 		if ( 'json' === $format ) {
 			$payload = array_map(
-				static fn ( array $record ): array => [
-					'delivery_status' => $record['delivery_status'],
-					'event'           => $record['event'],
-				],
+				static function ( array $record ): array {
+					return [
+						'delivery_status' => $record['delivery_status'],
+						'event'           => $record['event'],
+					];
+				},
 				$records
 			);
 			$encoded = json_encode( $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
@@ -377,7 +379,14 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$fields_raw     = Utils\get_flag_value( $assoc_args, 'fields', null );
 		$fields         = $default_fields;
 		if ( is_string( $fields_raw ) && '' !== trim( $fields_raw ) ) {
-			$requested = array_values( array_filter( array_map( 'trim', explode( ',', $fields_raw ) ), static fn ( string $f ): bool => '' !== $f ) );
+			$requested = array_values(
+				array_filter(
+					array_map( 'trim', explode( ',', $fields_raw ) ),
+					static function ( string $f ): bool {
+						return '' !== $f;
+					}
+				)
+			);
 			$valid     = array_values( array_intersect( $requested, $default_fields ) );
 			if ( [] !== $valid ) {
 				$fields = $valid;
@@ -385,16 +394,18 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		$rows = array_map(
-			static fn ( array $record ): array => [
-				'timestamp'   => $record['timestamp'],
-				'command'     => $record['command_name'],
-				'origin'      => $record['command_origin'],
-				'flags'       => implode( ',', $record['flags'] ),
-				'duration_ms' => (string) $record['duration_ms'],
-				'memory_mb'   => sprintf( '%.1f', $record['peak_memory_mb'] ),
-				'outcome'     => $record['outcome'],
-				'delivery'    => $record['delivery_status'],
-			],
+			static function ( array $record ): array {
+				return [
+					'timestamp'   => $record['timestamp'],
+					'command'     => $record['command_name'],
+					'origin'      => $record['command_origin'],
+					'flags'       => implode( ',', $record['flags'] ),
+					'duration_ms' => (string) $record['duration_ms'],
+					'memory_mb'   => sprintf( '%.1f', $record['peak_memory_mb'] ),
+					'outcome'     => $record['outcome'],
+					'delivery'    => $record['delivery_status'],
+				];
+			},
 			$records
 		);
 

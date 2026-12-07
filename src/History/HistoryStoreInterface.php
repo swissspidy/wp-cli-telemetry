@@ -101,5 +101,5 @@ interface HistoryStoreInterface {
 	 *
 	 * @return int|false
 	 */
-	public function clear(): int|false;
+	public function clear();
 }

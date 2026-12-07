@@ -10,7 +10,8 @@ use WP_CLI\Tests\TestCase;
 
 final class CommandInspectorTest extends TestCase {
 
-	private string $temp_dir = '';
+	/** @var string */
+	private $temp_dir = '';
 
 	protected function tear_down(): void {
 		CommandInspector::clear_cache();

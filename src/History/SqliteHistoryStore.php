@@ -30,7 +30,28 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 	 *
 	 * @var PDO|null
 	 */
-	private ?PDO $pdo = null;
+	private $pdo = null;
+
+	/**
+	 * Storage directory path.
+	 *
+	 * @var string
+	 */
+	private $directory;
+
+	/**
+	 * Maximum age in days before events are pruned.
+	 *
+	 * @var int
+	 */
+	private $retention_days;
+
+	/**
+	 * Maximum rows retained in SQLite.
+	 *
+	 * @var int
+	 */
+	private $max_events;
 
 	/**
 	 * Constructor.
@@ -40,10 +61,14 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 	 * @param int    $max_events     Maximum rows retained in SQLite.
 	 */
 	public function __construct(
-		private string $directory,
-		private int $retention_days = Config::DEFAULT_HISTORY_RETENTION_DAYS,
-		private int $max_events = Config::DEFAULT_HISTORY_MAX_EVENTS
-	) {}
+		string $directory,
+		int $retention_days = Config::DEFAULT_HISTORY_RETENTION_DAYS,
+		int $max_events = Config::DEFAULT_HISTORY_MAX_EVENTS
+	) {
+		$this->directory      = $directory;
+		$this->retention_days = $retention_days;
+		$this->max_events     = $max_events;
+	}
 
 	/**
 	 * Return driver identifier.
@@ -169,7 +194,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			}
 
 			return true;
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return false;
 		}
 	}
@@ -228,7 +253,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			}
 
 			return $records;
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return [];
 		}
 	}
@@ -268,7 +293,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			}
 
 			return StatsAggregator::aggregate( $this->get_driver(), $records, $days, $top );
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return StatsAggregator::aggregate( $this->get_driver(), [], $days, $top );
 		}
 	}
@@ -292,7 +317,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 
 			$val = $stmt->fetchColumn();
 			return is_numeric( $val ) ? (int) $val : 0;
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return 0;
 		}
 	}
@@ -302,7 +327,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 	 *
 	 * @return int|false Number of deleted records, or false on failure.
 	 */
-	public function clear(): int|false {
+	public function clear() {
 		if ( ! is_file( $this->get_db_path() ) ) {
 			return 0;
 		}
@@ -311,7 +336,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			$pdo     = $this->connect();
 			$deleted = $pdo->exec( 'DELETE FROM telemetry_events' );
 			return false !== $deleted ? $deleted : false;
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return false;
 		}
 	}
@@ -407,7 +432,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 		} catch ( \Throwable $e ) {
 			try {
 				$pdo->exec( 'ROLLBACK' );
-			} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
+			} catch ( \Throwable $rollback_error ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
 				// Ignore rollback failures so the original exception propagates.
 			}
 			throw $e;
@@ -518,7 +543,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 	private function timestamp_to_unix( string $timestamp ): int {
 		try {
 			return ( new \DateTimeImmutable( $timestamp ) )->getTimestamp();
-		} catch ( \Exception ) {
+		} catch ( \Exception $e ) {
 			return time();
 		}
 	}

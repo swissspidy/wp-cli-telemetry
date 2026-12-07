@@ -106,6 +106,69 @@ final class Event {
 	public const NAME_TELEMETRY_TEST          = 'telemetry_test';
 
 	/**
+	 * Unique event UUIDv4.
+	 *
+	 * @var string
+	 */
+	public $event_id;
+
+	/**
+	 * Anonymous persistent client UUIDv4.
+	 *
+	 * @var string
+	 */
+	public $client_id;
+
+	/**
+	 * Event type identifier.
+	 *
+	 * @var string
+	 */
+	public $event_name;
+
+	/**
+	 * ISO 8601 UTC timestamp.
+	 *
+	 * @var string
+	 */
+	public $timestamp;
+
+	/**
+	 * Sanitized command metadata.
+	 *
+	 * @var CommandPayload
+	 */
+	public $command;
+
+	/**
+	 * Anonymized environment metadata.
+	 *
+	 * @var EnvironmentPayload
+	 */
+	public $environment;
+
+	/**
+	 * Anonymized WP-CLI config metadata.
+	 *
+	 * @var ConfigPayload
+	 */
+	public $config;
+
+	/**
+	 * Anonymized WordPress runtime metadata.
+	 *
+	 * @var WordPressPayload
+	 */
+	public $wordpress;
+
+	/**
+	 * Event schema version.
+	 *
+	 * @var int
+	 */
+	public $schema_version;
+
+	/**
 	 * Event constructor.
 	 *
 	 * @param string             $event_id       Unique event UUIDv4.
@@ -119,16 +182,26 @@ final class Event {
 	 * @param int                $schema_version Event schema version.
 	 */
 	public function __construct(
-		public string $event_id,
-		public string $client_id,
-		public string $event_name,
-		public string $timestamp,
-		public array $command,
-		public array $environment,
-		public array $config,
-		public array $wordpress,
-		public int $schema_version = self::SCHEMA_VERSION
-	) {}
+		string $event_id,
+		string $client_id,
+		string $event_name,
+		string $timestamp,
+		array $command,
+		array $environment,
+		array $config,
+		array $wordpress,
+		int $schema_version = self::SCHEMA_VERSION
+	) {
+		$this->event_id       = $event_id;
+		$this->client_id      = $client_id;
+		$this->event_name     = $event_name;
+		$this->timestamp      = $timestamp;
+		$this->command        = $command;
+		$this->environment    = $environment;
+		$this->config         = $config;
+		$this->wordpress      = $wordpress;
+		$this->schema_version = $schema_version;
+	}
 
 	/**
 	 * Generate a cryptographically random UUIDv4 string.

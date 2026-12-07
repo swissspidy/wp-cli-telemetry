@@ -17,7 +17,8 @@ use WP_CLI\Tests\TestCase;
 
 final class HistoryStoreTest extends TestCase {
 
-	private string $temp_dir;
+	/** @var string */
+	private $temp_dir;
 
 	protected function set_up(): void {
 		parent::set_up();

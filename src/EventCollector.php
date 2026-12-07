@@ -159,7 +159,7 @@ final class EventCollector {
 	 * @return EnvironmentPayload
 	 */
 	public function collect_environment( ?array $env = null, ?string $packages_dir = null ): array {
-		$get_env = static function ( string $name ) use ( $env ): string|false {
+		$get_env = static function ( string $name ) use ( $env ) {
 			if ( null !== $env ) {
 				return array_key_exists( $name, $env ) ? $env[ $name ] : false;
 			}
@@ -343,7 +343,7 @@ final class EventCollector {
 
 		try {
 			$runner = \WP_CLI::get_runner();
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return [];
 		}
 
@@ -411,7 +411,7 @@ final class EventCollector {
 		$official_packages = [];
 
 		foreach ( array_keys( $decoded['require'] ) as $pkg ) {
-			if ( ! is_string( $pkg ) || ! str_contains( $pkg, '/' ) ) {
+			if ( ! is_string( $pkg ) || false === strpos( $pkg, '/' ) ) {
 				continue;
 			}
 
@@ -472,7 +472,7 @@ final class EventCollector {
 			}
 
 			return PrivacySanitizer::bucket_active_plugins( $count );
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return null;
 		}
 	}
@@ -489,7 +489,7 @@ final class EventCollector {
 
 		try {
 			return PrivacySanitizer::bucket_site_count( (int) get_blog_count() );
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return null;
 		}
 	}
@@ -505,11 +505,11 @@ final class EventCollector {
 		}
 
 		if ( defined( 'WP_CLI_ROOT' ) && is_string( WP_CLI_ROOT ) ) {
-			if ( str_starts_with( WP_CLI_ROOT, 'phar://' ) ) {
+			if ( 0 === strpos( WP_CLI_ROOT, 'phar://' ) ) {
 				return 'phar';
 			}
 
-			if ( str_contains( str_replace( '\\', '/', WP_CLI_ROOT ), '/vendor/wp-cli/wp-cli' ) ) {
+			if ( false !== strpos( str_replace( '\\', '/', WP_CLI_ROOT ), '/vendor/wp-cli/wp-cli' ) ) {
 				return 'composer';
 			}
 
@@ -639,10 +639,10 @@ final class EventCollector {
 	 * @param mixed $wpdb Global WordPress database object.
 	 * @return string
 	 */
-	private function detect_db_type( mixed $wpdb ): string {
+	private function detect_db_type( $wpdb ): string {
 		if ( is_object( $wpdb ) ) {
-			$class_name = strtolower( $wpdb::class );
-			if ( str_contains( $class_name, 'sqlite' ) ) {
+			$class_name = strtolower( get_class( $wpdb ) );
+			if ( false !== strpos( $class_name, 'sqlite' ) ) {
 				return 'sqlite';
 			}
 
@@ -670,15 +670,15 @@ final class EventCollector {
 	private function normalize_db_type( string $raw ): string {
 		$lower = strtolower( trim( $raw ) );
 
-		if ( str_contains( $lower, 'sqlite' ) ) {
+		if ( false !== strpos( $lower, 'sqlite' ) ) {
 			return 'sqlite';
 		}
 
-		if ( str_contains( $lower, 'mariadb' ) ) {
+		if ( false !== strpos( $lower, 'mariadb' ) ) {
 			return 'mariadb';
 		}
 
-		if ( str_contains( $lower, 'mysql' ) || 1 === preg_match( '/^\d+\.\d+/', $lower ) ) {
+		if ( false !== strpos( $lower, 'mysql' ) || 1 === preg_match( '/^\d+\.\d+/', $lower ) ) {
 			return 'mysql';
 		}
 

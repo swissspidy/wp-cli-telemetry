@@ -45,7 +45,9 @@ final class NullTransport implements TransportInterface {
 		return [
 			'transport' => 'null',
 			'events'    => array_map(
-				static fn ( Event $event ): array => $event->to_array(),
+				static function ( Event $event ): array {
+					return $event->to_array();
+				},
 				$events
 			),
 		];

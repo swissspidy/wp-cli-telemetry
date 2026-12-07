@@ -11,7 +11,8 @@ use WP_CLI\Tests\TestCase;
 
 final class EventCollectorTest extends TestCase {
 
-	private string $temp_dir = '';
+	/** @var string */
+	private $temp_dir = '';
 
 	protected function tear_down(): void {
 		if ( '' !== $this->temp_dir && is_dir( $this->temp_dir ) ) {

@@ -13,7 +13,8 @@ use WP_CLI\Tests\TestCase;
 
 final class BackgroundFlushTest extends TestCase {
 
-	private string $temp_dir;
+	/** @var string */
+	private $temp_dir;
 
 	protected function set_up(): void {
 		parent::set_up();
@@ -106,7 +107,7 @@ final class BackgroundFlushTest extends TestCase {
 			// Poll briefly for background worker completion.
 			$deadline = microtime( true ) + 5.0;
 			while ( ! is_file( $capture_file ) && microtime( true ) < $deadline ) {
-				usleep( 50_000 );
+				usleep( 50000 );
 			}
 
 			$this->assertFileExists( $capture_file, 'Background worker did not deliver payload to HTTP server.' );
@@ -389,7 +390,7 @@ final class BackgroundFlushTest extends TestCase {
 				fclose( $fp );
 				return true;
 			}
-			usleep( 50_000 );
+			usleep( 50000 );
 		}
 
 		return false;

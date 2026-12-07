@@ -26,6 +26,27 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	private const LOCK_FILENAME    = 'history.jsonl.lock';
 
 	/**
+	 * Storage directory path.
+	 *
+	 * @var string
+	 */
+	private $directory;
+
+	/**
+	 * Maximum age in days before events are pruned.
+	 *
+	 * @var int
+	 */
+	private $retention_days;
+
+	/**
+	 * Maximum events retained on disk.
+	 *
+	 * @var int
+	 */
+	private $max_events;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param string $directory      Storage directory path.
@@ -33,10 +54,14 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	 * @param int    $max_events     Maximum events retained on disk.
 	 */
 	public function __construct(
-		private string $directory,
-		private int $retention_days = Config::DEFAULT_HISTORY_RETENTION_DAYS,
-		private int $max_events = Config::DEFAULT_HISTORY_MAX_EVENTS
-	) {}
+		string $directory,
+		int $retention_days = Config::DEFAULT_HISTORY_RETENTION_DAYS,
+		int $max_events = Config::DEFAULT_HISTORY_MAX_EVENTS
+	) {
+		$this->directory      = $directory;
+		$this->retention_days = $retention_days;
+		$this->max_events     = $max_events;
+	}
 
 	/**
 	 * Return driver identifier.
@@ -195,7 +220,12 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 				$entries = array_reverse( array_slice( $entries, 0, $this->max_events ) );
 			}
 
-			$lines    = array_map( static fn ( array $entry ): string => $entry['line'], $entries );
+			$lines    = array_map(
+				static function ( array $entry ): string {
+					return $entry['line'];
+				},
+				$entries
+			);
 			$payload  = implode( "\n", $lines ) . "\n";
 			$tmp_path = $path . '.tmp.' . bin2hex( random_bytes( 6 ) );
 
@@ -247,7 +277,9 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 		);
 
 		$records = array_map(
-			static fn ( array $item ): array => $item['record'],
+			static function ( array $item ): array {
+				return $item['record'];
+			},
 			$indexed
 		);
 
@@ -256,7 +288,9 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 			$records = array_values(
 				array_filter(
 					$records,
-					static fn ( array $record ): bool => $record['command_name'] === $prefix || str_starts_with( $record['command_name'], $prefix . ' ' )
+					static function ( array $record ) use ( $prefix ): bool {
+						return $record['command_name'] === $prefix || 0 === strpos( $record['command_name'], $prefix . ' ' );
+					}
 				)
 			);
 		}
@@ -279,7 +313,9 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 			$records = array_values(
 				array_filter(
 					$records,
-					static fn ( array $record ): bool => $record['recorded_at'] >= $cutoff
+					static function ( array $record ) use ( $cutoff ): bool {
+						return $record['recorded_at'] >= $cutoff;
+					}
 				)
 			);
 		}
@@ -307,7 +343,9 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 		return array_values(
 			array_filter(
 				$this->load_all(),
-				static fn ( array $record ): bool => $record['recorded_at'] >= $cutoff
+				static function ( array $record ) use ( $cutoff ): bool {
+					return $record['recorded_at'] >= $cutoff;
+				}
 			)
 		);
 	}
@@ -317,7 +355,7 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	 *
 	 * @return int|false
 	 */
-	public function clear(): int|false {
+	public function clear() {
 		$path = $this->get_file_path();
 		if ( ! is_file( $path ) ) {
 			return 0;
@@ -514,7 +552,7 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	private function timestamp_to_unix( string $timestamp ): int {
 		try {
 			return ( new \DateTimeImmutable( $timestamp ) )->getTimestamp();
-		} catch ( \Exception ) {
+		} catch ( \Exception $e ) {
 			return time();
 		}
 	}

@@ -216,7 +216,7 @@ final class PrivacySanitizer {
 	 * @param mixed $context Raw context config value.
 	 * @return string
 	 */
-	public static function sanitize_context( mixed $context ): string {
+	public static function sanitize_context( $context ): string {
 		if ( ! is_string( $context ) ) {
 			return 'auto';
 		}
@@ -341,7 +341,7 @@ final class PrivacySanitizer {
 	 * @param string|false $shell Raw SHELL or ComSpec environment value.
 	 * @return string
 	 */
-	public static function sanitize_shell( string|false $shell ): string {
+	public static function sanitize_shell( $shell ): string {
 		if ( false === $shell || '' === trim( $shell ) ) {
 			return 'unknown';
 		}
@@ -363,7 +363,7 @@ final class PrivacySanitizer {
 	 * @param string|false $memory_limit Raw ini_get('memory_limit') output.
 	 * @return string
 	 */
-	public static function sanitize_memory_limit( string|false $memory_limit ): string {
+	public static function sanitize_memory_limit( $memory_limit ): string {
 		if ( false === $memory_limit || '' === trim( $memory_limit ) ) {
 			return 'unknown';
 		}
@@ -516,7 +516,7 @@ final class PrivacySanitizer {
 	public static function looks_sensitive_key( string $key ): bool {
 		$lower = strtolower( $key );
 		foreach ( [ 'pass', 'secret', 'token', 'key', 'auth', 'pwd', 'cred', 'cookie', 'session', 'email' ] as $needle ) {
-			if ( str_contains( $lower, $needle ) ) {
+			if ( false !== strpos( $lower, $needle ) ) {
 				return true;
 			}
 		}

@@ -30,7 +30,7 @@ final class CommandInspector {
 	 *
 	 * @var array<string, array<int, string>>
 	 */
-	private static array $bundled_package_prefixes = [];
+	private static $bundled_package_prefixes = [];
 
 	/**
 	 * Inspect a resolved WP-CLI command object and determine its origin and official package name.
@@ -134,7 +134,7 @@ final class CommandInspector {
 		}
 
 		$full_path = self::resolve_command_path( $command );
-		if ( '' === $full_path || str_contains( $full_path, ' ' ) ) {
+		if ( '' === $full_path || false !== strpos( $full_path, ' ' ) ) {
 			return [
 				'origin'        => CoreCommands::ORIGIN_CUSTOM,
 				'package'       => null,
@@ -247,7 +247,7 @@ final class CommandInspector {
 
 		try {
 			$deprecated_map = DocParser::get_deprecated_assoc_args( $synopsis, $docparser );
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return [];
 		}
 
@@ -328,7 +328,7 @@ final class CommandInspector {
 				$filename    = $callable_rf->getFileName();
 				return false !== $filename ? $filename : null;
 			}
-		} catch ( \Throwable ) {
+		} catch ( \Throwable $e ) {
 			return null;
 		}
 
@@ -348,7 +348,7 @@ final class CommandInspector {
 		}
 
 		// Framework commands directly inside WP_CLI_ROOT (e.g. php/commands/).
-		if ( str_starts_with( $normalized_file, $normalized_root . '/' ) ) {
+		if ( 0 === strpos( $normalized_file, $normalized_root . '/' ) ) {
 			return true;
 		}
 
@@ -361,17 +361,17 @@ final class CommandInspector {
 			$marker_pos = strpos( $normalized_root, '/vendor/wp-cli/wp-cli' );
 			if ( false !== $marker_pos ) {
 				$phar_prefix = substr( $normalized_root, 0, $marker_pos ) . '/';
-				return str_starts_with( $normalized_file, $phar_prefix );
+				return 0 === strpos( $normalized_file, $phar_prefix );
 			}
 
 			return false;
 		}
 
 		// Composer install: check packages required by wp-cli/wp-cli-bundle in the same vendor dir.
-		if ( str_ends_with( $normalized_root, '/vendor/wp-cli/wp-cli' ) ) {
+		if ( '/vendor/wp-cli/wp-cli' === substr( $normalized_root, -21 ) ) {
 			$vendor_dir = substr( $normalized_root, 0, -14 );
 			foreach ( self::get_bundled_package_prefixes( $vendor_dir ) as $prefix ) {
-				if ( str_starts_with( $normalized_file, $prefix ) ) {
+				if ( 0 === strpos( $normalized_file, $prefix ) ) {
 					return true;
 				}
 			}
@@ -392,7 +392,7 @@ final class CommandInspector {
 			return strtolower( $matches[1] );
 		}
 
-		if ( null !== $normalized_root && str_starts_with( $normalized_file, $normalized_root . '/' ) ) {
+		if ( null !== $normalized_root && 0 === strpos( $normalized_file, $normalized_root . '/' ) ) {
 			return 'wp-cli/wp-cli';
 		}
 
@@ -419,7 +419,7 @@ final class CommandInspector {
 				$decoded = json_decode( $raw, true );
 				if ( is_array( $decoded ) && isset( $decoded['require'] ) && is_array( $decoded['require'] ) ) {
 					foreach ( array_keys( $decoded['require'] ) as $package ) {
-						if ( is_string( $package ) && str_starts_with( $package, 'wp-cli/' ) ) {
+						if ( is_string( $package ) && 0 === strpos( $package, 'wp-cli/' ) ) {
 							$prefixes[] = $vendor_dir . '/' . $package . '/';
 						}
 					}

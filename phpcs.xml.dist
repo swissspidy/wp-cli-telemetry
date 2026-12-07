@@ -20,8 +20,8 @@
 	<!-- Use WP-CLI Coding Standards. -->
 	<rule ref="WP_CLI_CS"/>
 
-	<!-- Target PHP 8.0 and above. -->
-	<config name="testVersion" value="8.0-"/>
+	<!-- Target PHP 7.2 and above. -->
+	<config name="testVersion" value="7.2-"/>
 
 	<!-- Verify everything in the global namespace is prefixed or namespaced. -->
 	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
