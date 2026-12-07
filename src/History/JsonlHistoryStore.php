@@ -219,7 +219,7 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	 */
 	public function recent( int $limit = 20, ?string $command_filter = null ): array {
 		$limit = max( 1, min( 1000, $limit ) );
-		$all   = $this->load_all();
+		$all   = $this->load_retained();
 
 		$indexed = [];
 		foreach ( $all as $index => $record ) {
@@ -272,7 +272,7 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	 * @return StatsSummary
 	 */
 	public function summarize( int $days = 30, int $top = 10 ): array {
-		$records = $this->load_all();
+		$records = $this->load_retained();
 
 		if ( $days > 0 ) {
 			$cutoff  = time() - ( $days * 86400 );
@@ -288,12 +288,28 @@ final class JsonlHistoryStore implements HistoryStoreInterface {
 	}
 
 	/**
-	 * Return the total number of retained history events.
+	 * Return the total number of retained history events within the configured retention window.
 	 *
 	 * @return int
 	 */
 	public function count(): int {
-		return count( $this->load_all() );
+		return count( $this->load_retained() );
+	}
+
+	/**
+	 * Load all records within the configured retention window.
+	 *
+	 * @return array<int, HistoryRecord>
+	 */
+	private function load_retained(): array {
+		$cutoff = time() - ( $this->retention_days * 86400 );
+
+		return array_values(
+			array_filter(
+				$this->load_all(),
+				static fn ( array $record ): bool => $record['recorded_at'] >= $cutoff
+			)
+		);
 	}
 
 	/**

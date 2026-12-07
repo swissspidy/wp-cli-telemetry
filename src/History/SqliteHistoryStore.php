@@ -186,7 +186,8 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			return [];
 		}
 
-		$limit = max( 1, min( 1000, $limit ) );
+		$limit  = max( 1, min( 1000, $limit ) );
+		$cutoff = time() - ( $this->retention_days * 86400 );
 
 		try {
 			$pdo = $this->connect();
@@ -195,10 +196,12 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 				$prefix = strtolower( trim( $command_filter ) );
 				$stmt   = $pdo->prepare(
 					'SELECT * FROM telemetry_events
-					 WHERE command_name = :exact OR command_name LIKE :prefix
+					 WHERE recorded_at >= :cutoff
+					   AND (command_name = :exact OR command_name LIKE :prefix)
 					 ORDER BY recorded_at DESC, timestamp DESC, id DESC
 					 LIMIT :limit'
 				);
+				$stmt->bindValue( ':cutoff', $cutoff, PDO::PARAM_INT );
 				$stmt->bindValue( ':exact', $prefix, PDO::PARAM_STR );
 				$stmt->bindValue( ':prefix', $prefix . ' %', PDO::PARAM_STR );
 				$stmt->bindValue( ':limit', $limit, PDO::PARAM_INT );
@@ -206,9 +209,11 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 			} else {
 				$stmt = $pdo->prepare(
 					'SELECT * FROM telemetry_events
+					 WHERE recorded_at >= :cutoff
 					 ORDER BY recorded_at DESC, timestamp DESC, id DESC
 					 LIMIT :limit'
 				);
+				$stmt->bindValue( ':cutoff', $cutoff, PDO::PARAM_INT );
 				$stmt->bindValue( ':limit', $limit, PDO::PARAM_INT );
 				$stmt->execute();
 			}
@@ -241,21 +246,17 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 		}
 
 		try {
-			$pdo = $this->connect();
+			$pdo              = $this->connect();
+			$retention_cutoff = time() - ( $this->retention_days * 86400 );
+			$cutoff           = $days > 0
+				? max( $retention_cutoff, time() - ( $days * 86400 ) )
+				: $retention_cutoff;
 
-			if ( $days > 0 ) {
-				$cutoff = time() - ( $days * 86400 );
-				$stmt   = $pdo->prepare(
-					'SELECT * FROM telemetry_events WHERE recorded_at >= :cutoff ORDER BY recorded_at DESC, timestamp DESC, id DESC'
-				);
-				$stmt->bindValue( ':cutoff', $cutoff, PDO::PARAM_INT );
-				$stmt->execute();
-			} else {
-				$stmt = $pdo->query( 'SELECT * FROM telemetry_events ORDER BY recorded_at DESC, timestamp DESC, id DESC' );
-				if ( false === $stmt ) {
-					return StatsAggregator::aggregate( $this->get_driver(), [], $days, $top );
-				}
-			}
+			$stmt = $pdo->prepare(
+				'SELECT * FROM telemetry_events WHERE recorded_at >= :cutoff ORDER BY recorded_at DESC, timestamp DESC, id DESC'
+			);
+			$stmt->bindValue( ':cutoff', $cutoff, PDO::PARAM_INT );
+			$stmt->execute();
 
 			$rows    = $stmt->fetchAll( PDO::FETCH_ASSOC );
 			$records = [];
@@ -273,7 +274,7 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 	}
 
 	/**
-	 * Return the total number of retained events in SQLite.
+	 * Return the total number of retained events in SQLite within the retention window.
 	 *
 	 * @return int
 	 */
@@ -283,11 +284,11 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 		}
 
 		try {
-			$pdo  = $this->connect();
-			$stmt = $pdo->query( 'SELECT COUNT(*) FROM telemetry_events' );
-			if ( false === $stmt ) {
-				return 0;
-			}
+			$pdo    = $this->connect();
+			$cutoff = time() - ( $this->retention_days * 86400 );
+			$stmt   = $pdo->prepare( 'SELECT COUNT(*) FROM telemetry_events WHERE recorded_at >= :cutoff' );
+			$stmt->bindValue( ':cutoff', $cutoff, PDO::PARAM_INT );
+			$stmt->execute();
 
 			$val = $stmt->fetchColumn();
 			return is_numeric( $val ) ? (int) $val : 0;
@@ -372,25 +373,66 @@ final class SqliteHistoryStore implements HistoryStoreInterface {
 	}
 
 	/**
-	 * Ensure pre-existing SQLite databases have the `delivery_status` column.
+	 * Ensure pre-existing SQLite databases have the `delivery_status` column,
+	 * running the schema check, column addition, and legacy backfill atomically
+	 * inside a `BEGIN IMMEDIATE` transaction to prevent concurrent migration races.
 	 *
 	 * @param PDO $pdo Active PDO connection.
 	 * @return void
 	 */
 	private function ensure_delivery_status_column( PDO $pdo ): void {
+		if ( $this->has_delivery_status_column( $pdo ) ) {
+			return;
+		}
+
+		$this->migrate_delivery_status_column( $pdo );
+	}
+
+	/**
+	 * Add and backfill the `delivery_status` column inside a `BEGIN IMMEDIATE` transaction.
+	 *
+	 * @param PDO $pdo Active PDO connection.
+	 * @return void
+	 */
+	private function migrate_delivery_status_column( PDO $pdo ): void {
+		$pdo->exec( 'BEGIN IMMEDIATE' );
+
+		try {
+			if ( ! $this->has_delivery_status_column( $pdo ) ) {
+				$pdo->exec( "ALTER TABLE telemetry_events ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'local_only'" );
+				$pdo->exec( "UPDATE telemetry_events SET delivery_status = 'sent' WHERE sent = 1" );
+			}
+
+			$pdo->exec( 'COMMIT' );
+		} catch ( \Throwable $e ) {
+			try {
+				$pdo->exec( 'ROLLBACK' );
+			} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
+				// Ignore rollback failures so the original exception propagates.
+			}
+			throw $e;
+		}
+	}
+
+	/**
+	 * Check whether the `telemetry_events` table already has the `delivery_status` column.
+	 *
+	 * @param PDO $pdo Active PDO connection.
+	 * @return bool
+	 */
+	private function has_delivery_status_column( PDO $pdo ): bool {
 		$stmt = $pdo->query( 'PRAGMA table_info(telemetry_events)' );
 		if ( false === $stmt ) {
-			return;
+			return true;
 		}
 
 		foreach ( $stmt->fetchAll( PDO::FETCH_ASSOC ) as $column ) {
 			if ( is_array( $column ) && isset( $column['name'] ) && 'delivery_status' === $column['name'] ) {
-				return;
+				return true;
 			}
 		}
 
-		$pdo->exec( "ALTER TABLE telemetry_events ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'local_only'" );
-		$pdo->exec( "UPDATE telemetry_events SET delivery_status = 'sent' WHERE sent = 1" );
+		return false;
 	}
 
 	/**

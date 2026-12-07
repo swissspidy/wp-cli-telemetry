@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
+use PDO;
 use WP_CLI\Telemetry\Config;
 use WP_CLI\Telemetry\CoreCommands;
 use WP_CLI\Telemetry\Event;
@@ -136,6 +137,96 @@ final class HistoryStoreTest extends TestCase {
 		if ( SqliteHistoryStore::is_supported() ) {
 			$this->assertSame( 0, $sqlite->count() );
 		}
+	}
+
+	public function test_read_paths_exclude_records_beyond_retention_window(): void {
+		$dir   = $this->temp_dir . '/retention-reads';
+		$jsonl = new JsonlHistoryStore( $dir, 30, 50 );
+
+		$fresh_arr              = $this->make_event( 'plugin list', CoreCommands::ORIGIN_BUNDLED, 50 )->to_array();
+		$fresh_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - 3600 );
+
+		$expired_arr              = $this->make_event( 'core version', CoreCommands::ORIGIN_BUNDLED, 50 )->to_array();
+		$expired_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - ( 10 * 86400 ) );
+
+		// Record both with a 30-day store so neither is pruned on write, then read through a 5-day retention store.
+		$this->assertTrue( $jsonl->record( Event::from_array( $fresh_arr ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
+		$this->assertTrue( $jsonl->record( Event::from_array( $expired_arr ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
+
+		$short_jsonl = new JsonlHistoryStore( $dir, 5, 50 );
+		$this->assertSame( 1, $short_jsonl->count() );
+		$this->assertCount( 1, $short_jsonl->recent( 10 ) );
+		$this->assertSame( 'plugin list', $short_jsonl->recent( 10 )[0]['command_name'] );
+		$this->assertSame( 1, $short_jsonl->summarize( 0 )['total_runs'] );
+		$this->assertSame( 1, $short_jsonl->summarize( 30 )['total_runs'] );
+
+		if ( SqliteHistoryStore::is_supported() ) {
+			$sqlite = new SqliteHistoryStore( $dir, 30, 50 );
+			$this->assertTrue( $sqlite->record( Event::from_array( $fresh_arr ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
+			$this->assertTrue( $sqlite->record( Event::from_array( $expired_arr ), \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY ) );
+
+			$short_sqlite = new SqliteHistoryStore( $dir, 5, 50 );
+			$this->assertSame( 1, $short_sqlite->count() );
+			$this->assertCount( 1, $short_sqlite->recent( 10 ) );
+			$this->assertSame( 'plugin list', $short_sqlite->recent( 10 )[0]['command_name'] );
+			$this->assertSame( 1, $short_sqlite->summarize( 0 )['total_runs'] );
+			$this->assertSame( 1, $short_sqlite->summarize( 30 )['total_runs'] );
+		}
+	}
+
+	public function test_sqlite_migrates_legacy_schema_without_delivery_status(): void {
+		if ( ! SqliteHistoryStore::is_supported() ) {
+			$this->markTestSkipped( 'pdo_sqlite extension is not installed.' );
+		}
+
+		$dir = $this->temp_dir . '/legacy-sqlite';
+		mkdir( $dir, 0700, true );
+
+		$db_path = $dir . '/history.sqlite';
+		$pdo     = new PDO( 'sqlite:' . $db_path );
+		$pdo->setAttribute( PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION );
+		$pdo->exec(
+			'CREATE TABLE telemetry_events (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				event_id TEXT NOT NULL,
+				timestamp TEXT NOT NULL,
+				recorded_at INTEGER NOT NULL,
+				command_name TEXT NOT NULL,
+				command_root TEXT NOT NULL,
+				command_origin TEXT NOT NULL,
+				command_package TEXT NULL,
+				flags_json TEXT NOT NULL,
+				duration_ms INTEGER NOT NULL,
+				peak_memory_mb REAL NOT NULL,
+				outcome TEXT NOT NULL,
+				failure_category TEXT NOT NULL,
+				php_minor_version TEXT NOT NULL,
+				wp_version TEXT NULL,
+				sent INTEGER NOT NULL DEFAULT 0,
+				payload_json TEXT NOT NULL
+			)'
+		);
+
+		$now  = time();
+		$stmt = $pdo->prepare(
+			'INSERT INTO telemetry_events (
+				event_id, timestamp, recorded_at, command_name, command_root, command_origin,
+				command_package, flags_json, duration_ms, peak_memory_mb, outcome,
+				failure_category, php_minor_version, wp_version, sent, payload_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+		);
+		$stmt->execute( [ 'id-1', gmdate( 'Y-m-d\TH:i:s.000000\Z', $now - 60 ), $now - 60, 'plugin list', 'plugin', CoreCommands::ORIGIN_BUNDLED, null, '[]', 100, 20.0, 'success', 'none', '8.3', '6.7.1', 1, '{}' ] );
+		$stmt->execute( [ 'id-2', gmdate( 'Y-m-d\TH:i:s.000000\Z', $now - 30 ), $now - 30, 'core version', 'core', CoreCommands::ORIGIN_BUNDLED, null, '[]', 50, 15.0, 'success', 'none', '8.3', '6.7.1', 0, '{}' ] );
+		$pdo = null;
+
+		$store   = new SqliteHistoryStore( $dir );
+		$records = $store->recent( 10 );
+
+		$this->assertCount( 2, $records );
+		$this->assertSame( 'core version', $records[0]['command_name'] );
+		$this->assertSame( \WP_CLI\Telemetry\Dispatcher::STATUS_LOCAL_ONLY, $records[0]['delivery_status'] );
+		$this->assertSame( 'plugin list', $records[1]['command_name'] );
+		$this->assertSame( \WP_CLI\Telemetry\Dispatcher::STATUS_SENT, $records[1]['delivery_status'] );
 	}
 
 	private function assert_store_behavior( HistoryStoreInterface $store ): void {
