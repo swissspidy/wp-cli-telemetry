@@ -187,8 +187,15 @@ final class BackgroundFlushTest extends TestCase {
 
 		$worker     = dirname( __DIR__, 2 ) . '/bin/flush.php';
 		$worker_cmd = sprintf( '%s %s %s', escapeshellarg( PHP_BINARY ), escapeshellarg( $worker ), escapeshellarg( $storage_dir ) );
-		$env        = $_ENV;
-		unset( $env['WP_CLI_TELEMETRY_TRANSPORT'], $env['DO_NOT_TRACK'], $env['WP_CLI_TELEMETRY_DISABLED'], $env['WP_CLI_TELEMETRY_REQUIRE_OPT_IN'] );
+		$env        = $this->get_base_env(
+			[
+				'WP_CLI_TELEMETRY_TRANSPORT',
+				'DO_NOT_TRACK',
+				'WP_CLI_TELEMETRY_DISABLED',
+				'WP_CLI_TELEMETRY_REQUIRE_OPT_IN',
+				'WP_CLI_TELEMETRY_ENABLED',
+			]
+		);
 
 		// With saved local_only=true and no WP_CLI_TELEMETRY_TRANSPORT env override, worker must NOT flush.
 		$proc = proc_open(
@@ -203,10 +210,12 @@ final class BackgroundFlushTest extends TestCase {
 			$env
 		);
 		$this->assertIsResource( $proc );
-		foreach ( $pipes as $pipe ) {
-			fclose( $pipe );
-		}
-		$this->assertSame( 0, proc_close( $proc ) );
+		fclose( $pipes[0] );
+		stream_get_contents( $pipes[1] );
+		$stderr = (string) stream_get_contents( $pipes[2] );
+		fclose( $pipes[1] );
+		fclose( $pipes[2] );
+		$this->assertSame( 0, proc_close( $proc ), $stderr );
 		$this->assertFileDoesNotExist( $output_file );
 		$this->assertSame( 1, $storage->get_queue_count() );
 
@@ -226,10 +235,12 @@ final class BackgroundFlushTest extends TestCase {
 			$env_override
 		);
 		$this->assertIsResource( $proc2 );
-		foreach ( $pipes2 as $pipe ) {
-			fclose( $pipe );
-		}
-		$this->assertSame( 0, proc_close( $proc2 ) );
+		fclose( $pipes2[0] );
+		stream_get_contents( $pipes2[1] );
+		$stderr2 = (string) stream_get_contents( $pipes2[2] );
+		fclose( $pipes2[1] );
+		fclose( $pipes2[2] );
+		$this->assertSame( 0, proc_close( $proc2 ), $stderr2 );
 		$this->assertFileExists( $output_file );
 		$this->assertSame( 0, $storage->get_queue_count() );
 	}
@@ -241,7 +252,18 @@ final class BackgroundFlushTest extends TestCase {
 		$events_jsonl = $this->temp_dir . '/recorded-events.jsonl';
 
 		$env = array_merge(
-			$_ENV,
+			$this->get_base_env(
+				[
+					'WP_CLI_TELEMETRY_DIR',
+					'WP_CLI_TELEMETRY_TRANSPORT',
+					'WP_CLI_TELEMETRY_ENDPOINT',
+					'WP_CLI_TELEMETRY_MODE',
+					'DO_NOT_TRACK',
+					'WP_CLI_TELEMETRY_DISABLED',
+					'WP_CLI_TELEMETRY_REQUIRE_OPT_IN',
+					'WP_CLI_TELEMETRY_ENABLED',
+				]
+			),
 			[
 				'WP_CLI_TELEMETRY_DIR'       => $storage_dir,
 				'WP_CLI_TELEMETRY_TRANSPORT' => 'file',
@@ -369,6 +391,36 @@ final class BackgroundFlushTest extends TestCase {
 			'stdout'    => $stdout,
 			'stderr'    => $stderr,
 		];
+	}
+
+	/**
+	 * Build a child-process environment inherited from the OS environment.
+	 *
+	 * Uses `getenv()` rather than `$_ENV` so Windows runs (where `variables_order`
+	 * typically omits `E`) still preserve `SystemRoot`, `PATH`, `OPENSSL_CONF`, etc.
+	 *
+	 * @param array<int, string> $unset_keys Environment variable names to exclude (case-insensitive).
+	 * @return array<string, string>
+	 */
+	private function get_base_env( array $unset_keys = [] ): array {
+		$env = getenv();
+
+		foreach ( $_ENV as $key => $value ) {
+			if ( is_scalar( $value ) && ! array_key_exists( (string) $key, $env ) ) {
+				$env[ (string) $key ] = (string) $value;
+			}
+		}
+
+		if ( [] !== $unset_keys ) {
+			$unset_lookup = array_map( 'strtoupper', $unset_keys );
+			foreach ( array_keys( $env ) as $key ) {
+				if ( in_array( strtoupper( $key ), $unset_lookup, true ) ) {
+					unset( $env[ $key ] );
+				}
+			}
+		}
+
+		return $env;
 	}
 
 	private function find_free_port(): int {
