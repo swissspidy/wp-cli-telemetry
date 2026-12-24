@@ -181,9 +181,11 @@ final class ConfigTest extends TestCase {
 		$this->assertSame( 4.5, $restored->timeout );
 		$this->assertSame( '/tmp/wp-telemetry-worker', $restored->storage_dir );
 
-		// Legacy non-traces worker snapshot is rejected rather than routing traces to a logs URL.
+		// Legacy non-traces or api_key worker snapshots are rejected.
 		$legacy_logs = array_merge( $original->to_worker_array(), [ 'otlp_signal' => 'logs' ] );
 		$this->assertNull( Config::from_worker_array( $legacy_logs ) );
+		$legacy_key = array_merge( $original->to_worker_array(), [ 'api_key' => 'legacy-token' ] );
+		$this->assertNull( Config::from_worker_array( $legacy_key ) );
 
 		// YAML comma-separated string syntax for otlp_headers and resource_attributes is preserved.
 		$yaml_strings = Config::from_sources(

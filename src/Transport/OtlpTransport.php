@@ -210,7 +210,8 @@ final class OtlpTransport implements TransportInterface {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Runs in standalone worker without WordPress.
 		$path = parse_url( $this->endpoint, PHP_URL_PATH );
 		if ( is_string( $path ) && self::PATH_TRACES === substr( rtrim( $path, '/' ), -strlen( self::PATH_TRACES ) ) ) {
-			return (string) preg_replace( '~/+(?=$|\?|#)~', '', $this->endpoint );
+			$split = strcspn( $this->endpoint, '?#' );
+			return rtrim( substr( $this->endpoint, 0, $split ), '/' ) . substr( $this->endpoint, $split );
 		}
 
 		return rtrim( $this->endpoint, '/' ) . self::PATH_TRACES;

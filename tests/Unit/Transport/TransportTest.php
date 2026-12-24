@@ -115,6 +115,9 @@ final class TransportTest extends TestCase {
 		$generic_trailing = new OtlpTransport( 'https://collector.example.com/v1/traces/', [], 2.0, false );
 		$this->assertSame( 'https://collector.example.com/v1/traces', $generic_trailing->build_request_url() );
 
+		$generic_query = new OtlpTransport( 'https://collector.example.com/v1/traces/?cb=https://example.com/#frag/', [], 2.0, false );
+		$this->assertSame( 'https://collector.example.com/v1/traces?cb=https://example.com/#frag/', $generic_query->build_request_url() );
+
 		// A transport error must fail even if the response also carried a 2xx HTTP status.
 		$errored_200 = new OtlpTransport(
 			'https://collector.example.com',

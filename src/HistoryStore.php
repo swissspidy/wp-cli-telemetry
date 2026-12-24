@@ -53,7 +53,7 @@ namespace WP_CLI\Telemetry;
 final class HistoryStore {
 
 	private const FILENAME            = 'history.jsonl';
-	private const LOCK_FILENAME       = 'history.lock';
+	private const LOCK_FILENAME       = 'history.jsonl.lock';
 	private const LEGACY_SQLITE_FILES = [
 		'history.sqlite',
 		'history.sqlite-wal',
@@ -144,7 +144,7 @@ final class HistoryStore {
 				$cutoff = time() - ( $this->retention_days * 86400 );
 				$lines  = [];
 
-				if ( is_file( $path ) && is_readable( $path ) ) {
+				if ( is_file( $path ) ) {
 					$raw = @file_get_contents( $path );
 					if ( false === $raw ) {
 						return false;
@@ -390,7 +390,10 @@ final class HistoryStore {
 
 				if ( is_file( $path ) ) {
 					$raw = @file_get_contents( $path );
-					if ( is_string( $raw ) && '' !== trim( $raw ) ) {
+					if ( false === $raw ) {
+						return false;
+					}
+					if ( '' !== trim( $raw ) ) {
 						foreach ( explode( "\n", trim( $raw ) ) as $line ) {
 							$record = self::decode_record( $line );
 							if ( null !== $record && $record['recorded_at'] >= $cutoff ) {
@@ -555,12 +558,6 @@ final class HistoryStore {
 		}
 
 		if ( ! @rename( $tmp, $target_path ) ) {
-			if ( 'Windows' === PHP_OS_FAMILY && is_file( $target_path ) ) {
-				@unlink( $target_path );
-				if ( @rename( $tmp, $target_path ) ) {
-					return true;
-				}
-			}
 			@unlink( $tmp );
 			return false;
 		}

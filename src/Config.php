@@ -309,6 +309,9 @@ final class Config {
 		if ( isset( $data['otlp_signal'] ) && is_string( $data['otlp_signal'] ) && 'traces' !== strtolower( trim( $data['otlp_signal'] ) ) ) {
 			return null;
 		}
+		if ( isset( $data['api_key'] ) && is_string( $data['api_key'] ) && '' !== trim( $data['api_key'] ) ) {
+			return null;
+		}
 
 		$headers = [];
 		if ( isset( $data['otlp_headers'] ) && is_array( $data['otlp_headers'] ) ) {
