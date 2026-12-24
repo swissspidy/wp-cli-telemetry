@@ -13,6 +13,6 @@ Captured anonymized signals include command duration, peak memory (`peak_memory_
 ### Architecture & Performance
 
 1. **Zero command latency (`async` mode):** On PHP shutdown, the package appends a single anonymized JSON line to `~/.wp-cli/telemetry/queue.jsonl` (using `flock` and `0600` permissions) and spawns a lightweight detached background PHP worker (`bin/flush.php`) that drains and batches the queue without loading WordPress or WP-CLI.
-2. **Local rolling history (SQLite + JSONL fallback):** Stores anonymized history locally in `~/.wp-cli/telemetry/history.sqlite` (WAL mode, `0600` permissions) when `pdo_sqlite` is available, automatically falling back to `history.jsonl` otherwise.
+2. **Local rolling history (JSONL):** Stores anonymized history locally in `~/.wp-cli/telemetry/history.jsonl` (`0600` permissions, exclusive file locking, automatic 90-day / 10,000-event pruning).
 3. **Never breaks WP-CLI:** All collection, file I/O, and HTTP delivery errors are safely isolated and never print to stdout/stderr (preserving piped JSON/CSV output like `wp post list --format=json | jq`).
-4. **No secrets in process lists:** Background workers read transport configuration from a `0600` file rather than CLI arguments so API keys and OTLP headers never appear in `ps`.
+4. **No secrets in process lists:** Background workers read transport configuration from a `0600` file rather than CLI arguments so OTLP headers never appear in `ps`.

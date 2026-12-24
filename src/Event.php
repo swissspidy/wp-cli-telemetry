@@ -99,77 +99,40 @@ use InvalidArgumentException;
 final class Event {
 	// phpcs:enable WordPress.WP.CapitalPDangit.MisspelledInComment
 
-	public const SCHEMA_VERSION = 1;
-
+	public const SCHEMA_VERSION               = 1;
 	public const NAME_COMMAND_EXECUTED        = 'command_executed';
 	public const NAME_REMOTE_COMMAND_EXECUTED = 'remote_command_executed';
 	public const NAME_TELEMETRY_TEST          = 'telemetry_test';
 
-	/**
-	 * Unique event UUIDv4.
-	 *
-	 * @var string
-	 */
+	/** @var string */
 	public $event_id;
 
-	/**
-	 * Anonymous persistent client UUIDv4.
-	 *
-	 * @var string
-	 */
+	/** @var string */
 	public $client_id;
 
-	/**
-	 * Event type identifier.
-	 *
-	 * @var string
-	 */
+	/** @var string */
 	public $event_name;
 
-	/**
-	 * ISO 8601 UTC timestamp.
-	 *
-	 * @var string
-	 */
+	/** @var string */
 	public $timestamp;
 
-	/**
-	 * Sanitized command metadata.
-	 *
-	 * @var CommandPayload
-	 */
+	/** @var CommandPayload */
 	public $command;
 
-	/**
-	 * Anonymized environment metadata.
-	 *
-	 * @var EnvironmentPayload
-	 */
+	/** @var EnvironmentPayload */
 	public $environment;
 
-	/**
-	 * Anonymized WP-CLI config metadata.
-	 *
-	 * @var ConfigPayload
-	 */
+	/** @var ConfigPayload */
 	public $config;
 
-	/**
-	 * Anonymized WordPress runtime metadata.
-	 *
-	 * @var WordPressPayload
-	 */
+	/** @var WordPressPayload */
 	public $wordpress;
 
-	/**
-	 * Event schema version.
-	 *
-	 * @var int
-	 */
+	/** @var int */
 	public $schema_version;
 
 	/**
-	 * Event constructor.
+	 * Constructor.
 	 *
 	 * @param string             $event_id       Unique event UUIDv4.
 	 * @param string             $client_id      Anonymous persistent client UUIDv4.
@@ -250,7 +213,7 @@ final class Event {
 	}
 
 	/**
-	 * Reconstruct an Event from a decoded array (e.g. from the local queue or history store).
+	 * Reconstruct an Event from a decoded array.
 	 *
 	 * @param array<string, mixed> $data Decoded JSON event array.
 	 * @return self
@@ -279,7 +242,7 @@ final class Event {
 		$raw_command = $data['command'];
 		if ( ! array_key_exists( 'origin', $raw_command ) ) {
 			$legacy_type           = isset( $raw_command['type'] ) && is_string( $raw_command['type'] ) ? $raw_command['type'] : '';
-			$raw_command['origin'] = 'core' === $legacy_type ? CoreCommands::ORIGIN_BUNDLED : CoreCommands::ORIGIN_CUSTOM;
+			$raw_command['origin'] = 'core' === $legacy_type ? CommandInspector::ORIGIN_BUNDLED : CommandInspector::ORIGIN_CUSTOM;
 		}
 
 		/** @var CommandPayload $command */
@@ -287,7 +250,7 @@ final class Event {
 			[
 				'name'                 => 'unknown',
 				'root'                 => 'unknown',
-				'origin'               => CoreCommands::ORIGIN_CUSTOM,
+				'origin'               => CommandInspector::ORIGIN_CUSTOM,
 				'package'              => null,
 				'positional_arg_count' => 0,
 				'flags'                => [],

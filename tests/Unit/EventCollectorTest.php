@@ -4,7 +4,7 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
-use WP_CLI\Telemetry\CoreCommands;
+use WP_CLI\Telemetry\CommandInspector;
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\EventCollector;
 use WP_CLI\Tests\TestCase;
@@ -106,7 +106,7 @@ final class EventCollectorTest extends TestCase {
 				'DDEV_SITENAME'  => 'my-secret-site',
 			],
 			[
-				'origin'           => CoreCommands::ORIGIN_BUNDLED,
+				'origin'           => CommandInspector::ORIGIN_BUNDLED,
 				'package'          => 'wp-cli/search-replace-command',
 				'peak_memory_mb'   => 64.25,
 				'failure_category' => 'invalid_args',
@@ -129,7 +129,7 @@ final class EventCollectorTest extends TestCase {
 		$this->assertStringNotContainsString( '@prod', $json );
 
 		$this->assertSame( 'search-replace', $event->command['name'] );
-		$this->assertSame( CoreCommands::ORIGIN_BUNDLED, $event->command['origin'] );
+		$this->assertSame( CommandInspector::ORIGIN_BUNDLED, $event->command['origin'] );
 		$this->assertSame( 'wp-cli/search-replace-command', $event->command['package'] );
 		$this->assertSame( 64.3, $event->command['peak_memory_mb'] );
 		$this->assertSame( 'error', $event->command['outcome'] );

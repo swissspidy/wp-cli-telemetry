@@ -8,7 +8,6 @@ Feature: Manage and record anonymous WP-CLI telemetry
       | setting                 | value |
       | enabled                 | yes   |
       | transport               | otlp  |
-      | otlp_signal             | traces |
       | delivery_mode           | async |
       | include_custom_commands | no    |
       | queued_events           | 0     |
@@ -33,38 +32,28 @@ Feature: Manage and record anonymous WP-CLI telemetry
   Scenario: Preview canonical and OTLP wire payloads without sending data
     Given an empty directory
 
-    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/telemetry-state wp telemetry preview --command="core update"`
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/telemetry-state wp telemetry preview --command="cli version"`
     Then STDOUT should be JSON containing:
       """
       {
         "schema_version": 1,
         "event_name": "command_executed",
         "command": {
-          "name": "core update",
-          "root": "core",
+          "name": "cli version",
+          "root": "cli",
           "origin": "bundled"
         }
       }
       """
 
-    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/telemetry-state wp telemetry preview --command="plugin install" --wire`
+    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/telemetry-state wp telemetry preview --command="cli version" --wire`
     Then STDOUT should contain:
       """
       "resourceSpans"
       """
     And STDOUT should contain:
       """
-      "wp plugin install"
-      """
-
-    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/telemetry-state WP_CLI_TELEMETRY_OTLP_SIGNAL=logs wp telemetry preview --command="plugin install" --wire`
-    Then STDOUT should contain:
-      """
-      "resourceLogs"
-      """
-    And STDOUT should contain:
-      """
-      "wp_cli.command_executed"
+      "wp cli version"
       """
 
   Scenario: Enable, disable, and respect DO_NOT_TRACK when recording commands
@@ -166,38 +155,6 @@ Feature: Manage and record anonymous WP-CLI telemetry
       No local telemetry events recorded yet
       """
 
-  Scenario: Record local usage stats using the JSONL fallback driver
-    Given an empty directory
-
-    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/jsonl-state WP_CLI_TELEMETRY_HISTORY_DRIVER=jsonl wp cli version`
-    Then STDOUT should contain:
-      """
-      WP-CLI
-      """
-    And STDERR should be empty
-    And the jsonl-state/history.jsonl file should exist
-
-    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/jsonl-state WP_CLI_TELEMETRY_HISTORY_DRIVER=jsonl wp telemetry stats --format=json`
-    Then STDOUT should be JSON containing:
-      """
-      {
-        "driver": "jsonl",
-        "total_runs": 1,
-        "delivery": {
-          "sent": 0,
-          "queued": 0,
-          "file": 0,
-          "local_only": 1,
-          "failed": 0
-        }
-      }
-      """
-
-    When I run `WP_CLI_TELEMETRY_DIR={RUN_DIR}/jsonl-state WP_CLI_TELEMETRY_HISTORY_DRIVER=jsonl wp telemetry log --command=cli --fields=command,origin,outcome,delivery`
-    Then STDOUT should be a table containing rows:
-      | command     | origin  | outcome | delivery   |
-      | cli version | bundled | success | local_only |
-
   Scenario: Record WordPress command without leaking argument values
     Given a WP install
 
@@ -279,7 +236,7 @@ Feature: Manage and record anonymous WP-CLI telemetry
       | enabled   | yes   |
       | transport | null  |
 
-    When I try `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state WP_CLI_TELEMETRY_API_KEY=secret-token wp telemetry enable --endpoint=http://collector.example.com`
+    When I try `WP_CLI_TELEMETRY_DIR={RUN_DIR}/opt-in-state OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20secret-token" wp telemetry enable --endpoint=http://collector.example.com`
     Then the return code should be 1
     And STDERR should contain:
       """

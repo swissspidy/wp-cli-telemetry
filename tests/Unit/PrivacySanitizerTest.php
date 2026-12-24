@@ -4,40 +4,40 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Unit;
 
-use WP_CLI\Telemetry\CoreCommands;
+use WP_CLI\Telemetry\CommandInspector;
 use WP_CLI\Telemetry\PrivacySanitizer;
 use WP_CLI\Tests\TestCase;
 
 final class PrivacySanitizerTest extends TestCase {
 
 	public function test_bundled_and_official_package_commands_are_retained(): void {
-		foreach ( [ 'plugin install', 'core update', 'ability list', 'ai prompt', 'block list', 'site-health status', 'font list', 'icon list' ] as $cmd ) {
-			$result = PrivacySanitizer::sanitize_command( $cmd );
+		foreach ( [ 'plugin install', 'core update', 'ability list', 'ai prompt', 'block list' ] as $cmd ) {
+			$result = PrivacySanitizer::sanitize_command( $cmd, CommandInspector::ORIGIN_BUNDLED );
 			$this->assertSame( $cmd, $result['name'] );
-			$this->assertSame( CoreCommands::ORIGIN_BUNDLED, $result['origin'] );
+			$this->assertSame( CommandInspector::ORIGIN_BUNDLED, $result['origin'] );
 		}
 
 		foreach ( [ 'doctor check', 'profile stage', 'find', 'dist-archive' ] as $cmd ) {
-			$result = PrivacySanitizer::sanitize_command( $cmd );
+			$result = PrivacySanitizer::sanitize_command( $cmd, CommandInspector::ORIGIN_OFFICIAL_PACKAGE );
 			$this->assertSame( $cmd, $result['name'] );
-			$this->assertSame( CoreCommands::ORIGIN_OFFICIAL_PACKAGE, $result['origin'] );
+			$this->assertSame( CommandInspector::ORIGIN_OFFICIAL_PACKAGE, $result['origin'] );
 		}
 	}
 
 	public function test_custom_subcommand_under_core_namespace_is_anonymized_when_origin_is_custom(): void {
-		$result = PrivacySanitizer::sanitize_command( 'post my-secret-agency-sync', CoreCommands::ORIGIN_CUSTOM );
+		$result = PrivacySanitizer::sanitize_command( 'post my-secret-agency-sync', CommandInspector::ORIGIN_CUSTOM );
 
 		$this->assertSame( 'custom', $result['name'] );
 		$this->assertSame( 'custom', $result['root'] );
-		$this->assertSame( CoreCommands::ORIGIN_CUSTOM, $result['origin'] );
+		$this->assertSame( CommandInspector::ORIGIN_CUSTOM, $result['origin'] );
 	}
 
 	public function test_custom_commands_retained_only_when_explicitly_enabled(): void {
-		$result = PrivacySanitizer::sanitize_command( 'my-plugin sync', CoreCommands::ORIGIN_CUSTOM, true );
+		$result = PrivacySanitizer::sanitize_command( 'my-plugin sync', CommandInspector::ORIGIN_CUSTOM, true );
 
 		$this->assertSame( 'my-plugin sync', $result['name'] );
 		$this->assertSame( 'my-plugin', $result['root'] );
-		$this->assertSame( CoreCommands::ORIGIN_CUSTOM, $result['origin'] );
+		$this->assertSame( CommandInspector::ORIGIN_CUSTOM, $result['origin'] );
 	}
 
 	public function test_official_package_name_sanitization(): void {
@@ -48,11 +48,11 @@ final class PrivacySanitizerTest extends TestCase {
 	}
 
 	public function test_excluded_commands_are_detected(): void {
-		$this->assertTrue( CoreCommands::is_excluded_command( 'telemetry' ) );
-		$this->assertTrue( CoreCommands::is_excluded_command( 'telemetry status' ) );
-		$this->assertTrue( CoreCommands::is_excluded_command( 'cli completions' ) );
-		$this->assertFalse( CoreCommands::is_excluded_command( 'cli info' ) );
-		$this->assertFalse( CoreCommands::is_excluded_command( 'plugin list' ) );
+		$this->assertTrue( CommandInspector::is_excluded_command( 'telemetry' ) );
+		$this->assertTrue( CommandInspector::is_excluded_command( 'telemetry status' ) );
+		$this->assertTrue( CommandInspector::is_excluded_command( 'cli completions' ) );
+		$this->assertFalse( CommandInspector::is_excluded_command( 'cli info' ) );
+		$this->assertFalse( CommandInspector::is_excluded_command( 'plugin list' ) );
 	}
 
 	public function test_flag_values_are_never_included_and_synopsis_filters_unknown_flags(): void {
@@ -182,6 +182,7 @@ final class PrivacySanitizerTest extends TestCase {
 				'cloud.provider'         => 'acme-host',
 				'cloud.region'           => 'us-east-1',
 				'api_key'                => 'super-secret',
+				'db.pwd'                 => 'hunter2',
 				'user.email'             => 'alice@example.com',
 				'auth.token'             => 'bearer-123',
 				'123invalid'             => 'bad-key',

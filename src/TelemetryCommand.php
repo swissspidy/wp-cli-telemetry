@@ -70,84 +70,28 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$last_flush = $storage->get_last_flush_at();
 		$endpoint   = '' !== $config->endpoint ? $this->redact_endpoint_credentials( $config->endpoint ) : '(not set)';
 
-		$rows = [
+		$rows = $this->kv_rows(
 			[
-				'setting' => 'enabled',
-				'value'   => $config->enabled ? 'yes' : 'no',
+				'enabled'                 => $config->enabled ? 'yes' : 'no',
+				'require_opt_in'          => $config->require_opt_in ? 'yes' : 'no',
+				'status'                  => $this->describe_status( $config ),
+				'transport'               => $config->transport,
+				'endpoint'                => $endpoint,
+				'otlp_headers'            => $this->format_masked_headers( $config->otlp_headers ),
+				'resource_attributes'     => $this->format_resource_attributes( $config->resource_attributes ),
+				'delivery_mode'           => $config->mode,
+				'include_custom_commands' => $config->include_custom_commands ? 'yes' : 'no',
+				'local_history'           => $config->local_history ? 'yes' : 'no',
+				'history_events'          => (string) $history->count(),
+				'client_id'               => $storage->get_or_create_client_id(),
+				'storage_dir'             => $storage->get_directory(),
+				'queued_events'           => (string) $storage->get_queue_count(),
+				'last_flush'              => null !== $last_flush ? gmdate( 'Y-m-d\TH:i:s\Z', $last_flush ) : 'never',
+				'package_version'         => Telemetry::VERSION,
 			],
-			[
-				'setting' => 'require_opt_in',
-				'value'   => $config->require_opt_in ? 'yes' : 'no',
-			],
-			[
-				'setting' => 'status',
-				'value'   => $this->describe_status( $config ),
-			],
-			[
-				'setting' => 'transport',
-				'value'   => $config->transport,
-			],
-			[
-				'setting' => 'endpoint',
-				'value'   => $endpoint,
-			],
-			[
-				'setting' => 'otlp_signal',
-				'value'   => $config->otlp_signal,
-			],
-			[
-				'setting' => 'otlp_headers',
-				'value'   => $this->format_masked_headers( $config->otlp_headers ),
-			],
-			[
-				'setting' => 'resource_attributes',
-				'value'   => $this->format_resource_attributes( $config->resource_attributes ),
-			],
-			[
-				'setting' => 'api_key',
-				'value'   => PrivacySanitizer::mask_secret( $config->api_key ),
-			],
-			[
-				'setting' => 'delivery_mode',
-				'value'   => $config->mode,
-			],
-			[
-				'setting' => 'include_custom_commands',
-				'value'   => $config->include_custom_commands ? 'yes' : 'no',
-			],
-			[
-				'setting' => 'local_history',
-				'value'   => $config->local_history ? 'yes' : 'no',
-			],
-			[
-				'setting' => 'history_driver',
-				'value'   => $history->get_driver(),
-			],
-			[
-				'setting' => 'history_events',
-				'value'   => (string) $history->count(),
-			],
-			[
-				'setting' => 'client_id',
-				'value'   => $storage->get_or_create_client_id(),
-			],
-			[
-				'setting' => 'storage_dir',
-				'value'   => $storage->get_directory(),
-			],
-			[
-				'setting' => 'queued_events',
-				'value'   => (string) $storage->get_queue_count(),
-			],
-			[
-				'setting' => 'last_flush',
-				'value'   => null !== $last_flush ? gmdate( 'Y-m-d\TH:i:s\Z', $last_flush ) : 'never',
-			],
-			[
-				'setting' => 'package_version',
-				'value'   => Telemetry::VERSION,
-			],
-		];
+			'setting',
+			'value'
+		);
 
 		$format = Utils\get_flag_value( $assoc_args, 'format', 'table' );
 		Utils\format_items( is_string( $format ) ? $format : 'table', $rows, [ 'setting', 'value' ] );
@@ -221,8 +165,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 		if ( 0 === $summary['total_runs'] ) {
 			WP_CLI::log(
 				sprintf(
-					'No local telemetry events recorded yet (driver: %s, window: %s).',
-					$summary['driver'],
+					'No local telemetry events recorded yet (window: %s).',
 					$days > 0 ? sprintf( 'last %d day(s)', $days ) : 'all time'
 				)
 			);
@@ -230,22 +173,11 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		$window_label = $days > 0 ? sprintf( 'Last %d day(s)', $days ) : 'All retained history';
-		$overview     = [
+		$overview     = $this->kv_rows(
 			[
-				'metric' => 'Window',
-				'value'  => $window_label,
-			],
-			[
-				'metric' => 'History driver',
-				'value'  => $summary['driver'],
-			],
-			[
-				'metric' => 'Total runs',
-				'value'  => (string) $summary['total_runs'],
-			],
-			[
-				'metric' => 'Delivery',
-				'value'  => sprintf(
+				'Window'                     => $window_label,
+				'Total runs'                 => (string) $summary['total_runs'],
+				'Delivery'                   => sprintf(
 					'sent: %d, queued: %d, file: %d, local_only: %d, failed: %d',
 					$summary['delivery'][ Dispatcher::STATUS_SENT ] ?? 0,
 					$summary['delivery'][ Dispatcher::STATUS_QUEUED ] ?? 0,
@@ -253,29 +185,19 @@ final class TelemetryCommand extends WP_CLI_Command {
 					$summary['delivery'][ Dispatcher::STATUS_LOCAL_ONLY ] ?? 0,
 					$summary['delivery'][ Dispatcher::STATUS_FAILED ] ?? 0
 				),
-			],
-			[
-				'metric' => 'Success rate',
-				'value'  => sprintf( '%.1f%% (%d ok / %d error)', $summary['success_rate'], $summary['success_runs'], $summary['error_runs'] ),
-			],
-			[
-				'metric' => 'Duration (avg / p50 / p95)',
-				'value'  => sprintf( '%.1f ms / %d ms / %d ms', $summary['avg_duration_ms'], $summary['p50_duration_ms'], $summary['p95_duration_ms'] ),
-			],
-			[
-				'metric' => 'Avg peak memory',
-				'value'  => sprintf( '%.1f MB', $summary['avg_peak_memory_mb'] ),
-			],
-			[
-				'metric' => 'Command origins',
-				'value'  => sprintf(
+				'Success rate'               => sprintf( '%.1f%% (%d ok / %d error)', $summary['success_rate'], $summary['success_runs'], $summary['error_runs'] ),
+				'Duration (avg / p50 / p95)' => sprintf( '%.1f ms / %d ms / %d ms', $summary['avg_duration_ms'], $summary['p50_duration_ms'], $summary['p95_duration_ms'] ),
+				'Avg peak memory'            => sprintf( '%.1f MB', $summary['avg_peak_memory_mb'] ),
+				'Command origins'            => sprintf(
 					'bundled: %d, official_package: %d, custom: %d',
-					$summary['origins'][ CoreCommands::ORIGIN_BUNDLED ] ?? 0,
-					$summary['origins'][ CoreCommands::ORIGIN_OFFICIAL_PACKAGE ] ?? 0,
-					$summary['origins'][ CoreCommands::ORIGIN_CUSTOM ] ?? 0
+					$summary['origins'][ CommandInspector::ORIGIN_BUNDLED ] ?? 0,
+					$summary['origins'][ CommandInspector::ORIGIN_OFFICIAL_PACKAGE ] ?? 0,
+					$summary['origins'][ CommandInspector::ORIGIN_CUSTOM ] ?? 0
 				),
 			],
-		];
+			'metric',
+			'value'
+		);
 
 		Utils\format_items( 'table', $overview, [ 'metric', 'value' ] );
 
@@ -345,7 +267,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$filter     = is_string( $cmd_filter ) && '' !== trim( $cmd_filter ) ? trim( $cmd_filter ) : null;
 
 		$format  = Utils\get_flag_value( $assoc_args, 'format', 'table' );
-		$records = $history->recent( $limit, $filter );
+		$records = $history->query( $limit, null, $filter );
 
 		if ( 'json' === $format ) {
 			$payload = array_map(
@@ -483,13 +405,13 @@ final class TelemetryCommand extends WP_CLI_Command {
 			}
 
 			$current_config = $telemetry->resolve_config();
-			if ( \WP_CLI\Telemetry\Transport\OtlpTransport::is_insecure_credentialed_request( $trimmed, $current_config->otlp_headers, $current_config->api_key ) ) {
+			if ( \WP_CLI\Telemetry\Transport\OtlpTransport::is_insecure_credentialed_request( $trimmed, $current_config->otlp_headers ) ) {
 				WP_CLI::error( 'Refusing to save an unencrypted `http://` endpoint while OTLP credentials or custom headers are configured. Use `https://` or a credential-free local collector.' );
 			}
 
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Command runs @when before_wp_load before WordPress is loaded.
 			if ( '' !== (string) parse_url( $trimmed, PHP_URL_USER ) || '' !== (string) parse_url( $trimmed, PHP_URL_PASS ) ) {
-				WP_CLI::error( 'Refusing to save an `--endpoint` URL with embedded credentials. Pass credentials via `OTEL_EXPORTER_OTLP_HEADERS` or `WP_CLI_TELEMETRY_API_KEY` instead.' );
+				WP_CLI::error( 'Refusing to save an `--endpoint` URL with embedded credentials. Pass credentials via `OTEL_EXPORTER_OTLP_HEADERS` instead.' );
 			}
 
 			$requested_endpoint  = $trimmed;
@@ -614,8 +536,28 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$wire        = (bool) Utils\get_flag_value( $assoc_args, 'wire', false );
 		$format      = Utils\get_flag_value( $assoc_args, 'format', 'json' );
 
-		$origin  = CoreCommands::fallback_origin( $command );
-		$package = CoreCommands::ORIGIN_BUNDLED === $origin ? 'wp-cli/wp-cli' : null;
+		$origin  = 'plugin list' === strtolower( $command ) ? CommandInspector::ORIGIN_BUNDLED : CommandInspector::ORIGIN_CUSTOM;
+		$package = CommandInspector::ORIGIN_BUNDLED === $origin ? 'wp-cli/wp-cli' : null;
+		if ( class_exists( 'WP_CLI' ) ) {
+			$probe   = preg_split( '/\s+/', $command );
+			$node    = WP_CLI::get_root_command();
+			$matched = null;
+			if ( is_array( $probe ) ) {
+				while ( [] !== $probe && $node instanceof \WP_CLI\Dispatcher\CompositeCommand && $node->can_have_subcommands() ) {
+					$sub = $node->find_subcommand( $probe );
+					if ( false === $sub ) {
+						break;
+					}
+					$node    = $sub;
+					$matched = $sub;
+				}
+			}
+			if ( null !== $matched ) {
+				$inspected = CommandInspector::inspect( $matched );
+				$origin    = $inspected['origin'];
+				$package   = $inspected['package'];
+			}
+		}
 
 		$event = $telemetry->get_collector()->collect(
 			$storage->get_or_create_client_id(),
@@ -641,9 +583,12 @@ final class TelemetryCommand extends WP_CLI_Command {
 			]
 		);
 
-		$payload = $wire
-			? $telemetry->create_dispatcher( $config )->resolve_transport( $config )->format_payload( [ $event ] )
-			: $event->to_array();
+		if ( $wire ) {
+			$transport = $telemetry->create_dispatcher( $config )->resolve_transport( $config );
+			$payload   = null !== $transport ? $transport->format_payload( [ $event ] ) : [];
+		} else {
+			$payload = $event->to_array();
+		}
 
 		if ( 'yaml' === $format ) {
 			WP_CLI::line( \Mustangostang\Spyc::YAMLDump( $payload, 2, 0 ) );
@@ -747,6 +692,12 @@ final class TelemetryCommand extends WP_CLI_Command {
 			);
 		}
 
+		$transport = $telemetry->create_dispatcher( $config )->resolve_transport( $config );
+		if ( null === $transport ) {
+			WP_CLI::success( 'Telemetry transport is set to "null" (local-only); no remote test event sent.' );
+			return;
+		}
+
 		$storage = $telemetry->create_storage( $config );
 		$event   = $telemetry->get_collector()->collect(
 			$storage->get_or_create_client_id(),
@@ -763,13 +714,12 @@ final class TelemetryCommand extends WP_CLI_Command {
 			null,
 			null,
 			[
-				'origin'  => CoreCommands::ORIGIN_BUNDLED,
+				'origin'  => CommandInspector::ORIGIN_BUNDLED,
 				'package' => 'wp-cli/wp-cli',
 			]
 		);
 
-		$transport = $telemetry->create_dispatcher( $config )->resolve_transport( $config );
-		$result    = $transport->send( [ $event ] );
+		$result = $transport->send( [ $event ] );
 
 		if ( $verbose && '' !== $result->response_body ) {
 			WP_CLI::log( 'Response body: ' . $result->response_body );
@@ -842,9 +792,13 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$clear_history = (bool) Utils\get_flag_value( $assoc_args, 'history', false );
 		$clear_all     = (bool) Utils\get_flag_value( $assoc_args, 'all', false );
 
+		$clear_history_fn = static function () use ( $telemetry, $config ) {
+			return $telemetry->create_history_store( $config )->clear();
+		};
+
 		if ( $clear_all ) {
 			$queued  = $telemetry->create_storage( $config )->clear_queue();
-			$history = History\HistoryStoreFactory::clear_all( $config );
+			$history = $clear_history_fn();
 			if ( false === $queued && false === $history ) {
 				WP_CLI::error( 'Failed to clear queued telemetry events and local telemetry history.' );
 			}
@@ -859,7 +813,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		if ( $clear_history ) {
-			$history = History\HistoryStoreFactory::clear_all( $config );
+			$history = $clear_history_fn();
 			if ( false === $history ) {
 				WP_CLI::error( 'Failed to clear local telemetry history.' );
 			}
@@ -981,5 +935,25 @@ final class TelemetryCommand extends WP_CLI_Command {
 		}
 
 		return $sanitized;
+	}
+
+	/**
+	 * Convert a key-value map into WP-CLI `format_items()` table rows.
+	 *
+	 * @param array<string, string> $map     Associative key-value pairs.
+	 * @param string                $key_col Key column name.
+	 * @param string                $val_col Value column name.
+	 * @return array<int, array<string, string>>
+	 */
+	private function kv_rows( array $map, string $key_col, string $val_col ): array {
+		$rows = [];
+		foreach ( $map as $k => $v ) {
+			$rows[] = [
+				$key_col => $k,
+				$val_col => $v,
+			];
+		}
+
+		return $rows;
 	}
 }

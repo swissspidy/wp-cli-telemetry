@@ -51,9 +51,7 @@ require:
 telemetry:
   transport: otlp
   endpoint: http://127.0.0.1:4318
-  otlp_signal: traces
   mode: async
-  flush_interval: 10
   local_history: true
   # Set to true to keep telemetry inactive until a customer runs `wp telemetry enable`:
   require_opt_in: true

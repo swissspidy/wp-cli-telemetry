@@ -60,7 +60,7 @@ final class EventCollector {
 			: null;
 
 		$sanitized   = PrivacySanitizer::sanitize_command( $command_path, $raw_origin, $include_custom_commands );
-		$is_official = CoreCommands::is_official_origin( $sanitized['origin'] );
+		$is_official = CommandInspector::is_official_origin( $sanitized['origin'] );
 
 		$raw_package = isset( $command_meta['package'] ) && is_string( $command_meta['package'] )
 			? $command_meta['package']

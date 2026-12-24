@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry\Tests\Integration;
 
+use WP_CLI\Telemetry\CommandInspector;
 use WP_CLI\Telemetry\Config;
 use WP_CLI\Telemetry\Dispatcher;
 use WP_CLI\Telemetry\Event;
@@ -69,11 +70,10 @@ final class BackgroundFlushTest extends TestCase {
 
 			$config = Config::from_sources(
 				[
-					'transport'      => 'otlp',
-					'endpoint'       => sprintf( 'http://127.0.0.1:%d', $port ),
-					'mode'           => 'async',
-					'flush_interval' => 0,
-					'timeout'        => 2.0,
+					'transport' => 'otlp',
+					'endpoint'  => sprintf( 'http://127.0.0.1:%d', $port ),
+					'mode'      => 'async',
+					'timeout'   => 2.0,
 				],
 				[],
 				[],
@@ -94,7 +94,8 @@ final class BackgroundFlushTest extends TestCase {
 				null,
 				[],
 				[ 'loaded' => false ],
-				[ 'SHELL' => '/bin/bash' ]
+				[ 'SHELL' => '/bin/bash' ],
+				[ 'origin' => CommandInspector::ORIGIN_BUNDLED ]
 			);
 
 			$start = microtime( true );
@@ -263,9 +264,6 @@ final class BackgroundFlushTest extends TestCase {
 					'WP_CLI_TELEMETRY_REQUIRE_OPT_IN',
 					'WP_CLI_TELEMETRY_ENABLED',
 					'WP_CLI_TELEMETRY_LOCAL_HISTORY',
-					'WP_CLI_TELEMETRY_HISTORY_DRIVER',
-					'WP_CLI_TELEMETRY_HISTORY_RETENTION_DAYS',
-					'WP_CLI_TELEMETRY_HISTORY_MAX_EVENTS',
 				]
 			),
 			[
