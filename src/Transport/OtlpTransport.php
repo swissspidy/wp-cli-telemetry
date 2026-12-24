@@ -335,10 +335,6 @@ final class OtlpTransport implements TransportInterface {
 			$result = curl_exec( $ch );
 			$status = (int) curl_getinfo( $ch, CURLINFO_HTTP_CODE );
 			$error  = curl_error( $ch );
-			if ( PHP_VERSION_ID < 80500 ) {
-				// phpcs:ignore PHPCompatibility.FunctionUse.RemovedFunctions.curl_closeDeprecated -- Guarded by PHP_VERSION_ID < 80500.
-				curl_close( $ch );
-			}
 			// phpcs:enable
 
 			return [
