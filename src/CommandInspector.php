@@ -106,6 +106,29 @@ final class CommandInspector {
 
 		$classification = self::classify_source_file( $source_file, $wp_cli_root, $framework_bundled );
 
+		if ( null === $source_file && true !== $framework_bundled && ! $command instanceof Subcommand ) {
+			$best_official = null;
+			foreach ( $command->get_subcommands() as $subcommand ) {
+				$child = self::inspect( $subcommand, $wp_cli_root );
+				if ( self::ORIGIN_BUNDLED === $child['origin'] ) {
+					$classification = [
+						'origin'  => $child['origin'],
+						'package' => $child['package'],
+					];
+					break;
+				}
+				if ( null === $best_official && self::ORIGIN_OFFICIAL_PACKAGE === $child['origin'] ) {
+					$best_official = [
+						'origin'  => $child['origin'],
+						'package' => $child['package'],
+					];
+				}
+			}
+			if ( self::ORIGIN_BUNDLED !== $classification['origin'] && null !== $best_official ) {
+				$classification = $best_official;
+			}
+		}
+
 		return [
 			'origin'        => $classification['origin'],
 			'package'       => $classification['package'],
@@ -224,13 +247,6 @@ final class CommandInspector {
 		}
 
 		if ( ! $command instanceof Subcommand ) {
-			foreach ( $command->get_subcommands() as $subcommand ) {
-				$file = self::extract_source_file( $subcommand );
-				if ( null !== $file ) {
-					return $file;
-				}
-			}
-
 			return null;
 		}
 

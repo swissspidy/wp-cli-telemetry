@@ -160,6 +160,7 @@ final class ConfigTest extends TestCase {
 		);
 
 		$restored = Config::from_worker_array( $original->to_worker_array() );
+		$this->assertInstanceOf( Config::class, $restored );
 
 		$this->assertSame( 'otlp', $restored->transport );
 		$this->assertSame( 'https://otlp.example.com', $restored->endpoint );
@@ -179,6 +180,36 @@ final class ConfigTest extends TestCase {
 		);
 		$this->assertSame( 4.5, $restored->timeout );
 		$this->assertSame( '/tmp/wp-telemetry-worker', $restored->storage_dir );
+
+		// Legacy non-traces worker snapshot is rejected rather than routing traces to a logs URL.
+		$legacy_logs = array_merge( $original->to_worker_array(), [ 'otlp_signal' => 'logs' ] );
+		$this->assertNull( Config::from_worker_array( $legacy_logs ) );
+
+		// YAML comma-separated string syntax for otlp_headers and resource_attributes is preserved.
+		$yaml_strings = Config::from_sources(
+			[
+				'endpoint'            => 'https://otlp.example.com',
+				'otlp_headers'        => 'Authorization=Bearer%20yaml-tok,x-env=prod',
+				'resource_attributes' => 'deployment.environment=production,cloud.provider=acme',
+			],
+			[],
+			[],
+			'/tmp/wp-telemetry-yaml-strings'
+		);
+		$this->assertSame(
+			[
+				'Authorization' => 'Bearer yaml-tok',
+				'x-env'         => 'prod',
+			],
+			$yaml_strings->otlp_headers
+		);
+		$this->assertSame(
+			[
+				'deployment.environment' => 'production',
+				'cloud.provider'         => 'acme',
+			],
+			$yaml_strings->resource_attributes
+		);
 	}
 
 	public function test_resource_attributes_merge_and_precedence(): void {

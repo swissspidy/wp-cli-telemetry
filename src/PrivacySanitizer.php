@@ -451,7 +451,7 @@ final class PrivacySanitizer {
 	 */
 	public static function looks_sensitive_key( string $key ): bool {
 		$lower = strtolower( $key );
-		foreach ( [ 'pass', 'secret', 'token', 'key', 'auth', 'cred', 'salt', 'cookie', 'session', 'email', 'user' ] as $pattern ) {
+		foreach ( [ 'pass', 'pwd', 'secret', 'token', 'key', 'auth', 'cred', 'salt', 'cookie', 'session', 'email', 'user' ] as $pattern ) {
 			if ( false !== strpos( $lower, $pattern ) ) {
 				return true;
 			}

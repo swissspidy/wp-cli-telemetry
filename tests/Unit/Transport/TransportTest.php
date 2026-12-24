@@ -109,8 +109,65 @@ final class TransportTest extends TestCase {
 	}
 
 	public function test_otlp_signal_specific_url_is_used_verbatim_and_headers_parser(): void {
-		$transport = new OtlpTransport( 'https://collector.example.com/custom/traces', [], 2.0, true );
-		$this->assertSame( 'https://collector.example.com/custom/traces', $transport->build_request_url() );
+		$transport = new OtlpTransport( 'https://collector.example.com/custom/traces/', [], 2.0, true );
+		$this->assertSame( 'https://collector.example.com/custom/traces/', $transport->build_request_url() );
+
+		$generic_trailing = new OtlpTransport( 'https://collector.example.com/v1/traces/', [], 2.0, false );
+		$this->assertSame( 'https://collector.example.com/v1/traces', $generic_trailing->build_request_url() );
+
+		// A transport error must fail even if the response also carried a 2xx HTTP status.
+		$errored_200 = new OtlpTransport(
+			'https://collector.example.com',
+			[],
+			2.0,
+			false,
+			[],
+			static function (): array {
+				return [
+					'status_code' => 200,
+					'body'        => '',
+					'error'       => 'transfer closed prematurely',
+				];
+			}
+		);
+		$result      = $errored_200->send( [ $this->make_event() ] );
+		$this->assertFalse( $result->success );
+		$this->assertSame( 0, $result->sent_count );
+
+		// Events are sent in batches of at most 50 per HTTP request.
+		$batch_sizes = [];
+		$batched     = new OtlpTransport(
+			'https://collector.example.com',
+			[],
+			2.0,
+			false,
+			[],
+			static function ( string $url, string $body ) use ( &$batch_sizes ): array {
+				$decoded = json_decode( $body, true );
+				$count   = 0;
+				if ( is_array( $decoded ) && isset( $decoded['resourceSpans'] ) && is_array( $decoded['resourceSpans'] ) ) {
+					foreach ( $decoded['resourceSpans'] as $rs ) {
+						if ( is_array( $rs ) && isset( $rs['scopeSpans'] ) && is_array( $rs['scopeSpans'] ) && isset( $rs['scopeSpans'][0] ) && is_array( $rs['scopeSpans'][0] ) && isset( $rs['scopeSpans'][0]['spans'] ) && is_array( $rs['scopeSpans'][0]['spans'] ) ) {
+							$count += count( $rs['scopeSpans'][0]['spans'] );
+						}
+					}
+				}
+				$batch_sizes[] = $count;
+				return [
+					'status_code' => 200,
+					'body'        => '{}',
+					'error'       => '',
+				];
+			}
+		);
+		$many        = [];
+		for ( $i = 0; $i < 65; $i++ ) {
+			$many[] = $this->make_event();
+		}
+		$batch_result = $batched->send( $many );
+		$this->assertTrue( $batch_result->success );
+		$this->assertSame( 65, $batch_result->sent_count );
+		$this->assertSame( [ 50, 15 ], $batch_sizes );
 
 		$this->assertSame(
 			[

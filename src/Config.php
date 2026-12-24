@@ -303,9 +303,13 @@ final class Config {
 	 * Reconstruct a Config for the detached background flush worker.
 	 *
 	 * @param array<string, mixed> $data Decoded worker-config.json array.
-	 * @return self
+	 * @return self|null
 	 */
-	public static function from_worker_array( array $data ): self {
+	public static function from_worker_array( array $data ): ?self {
+		if ( isset( $data['otlp_signal'] ) && is_string( $data['otlp_signal'] ) && 'traces' !== strtolower( trim( $data['otlp_signal'] ) ) ) {
+			return null;
+		}
+
 		$headers = [];
 		if ( isset( $data['otlp_headers'] ) && is_array( $data['otlp_headers'] ) ) {
 			foreach ( $data['otlp_headers'] as $name => $value ) {
@@ -359,9 +363,9 @@ final class Config {
 	}
 
 	/**
-	 * Merge a YAML associative map with ordered W3C Baggage env var strings (later wins).
+	 * Merge a YAML associative map or W3C Baggage string with ordered env var strings (later wins).
 	 *
-	 * @param mixed                   $yaml_map YAML key-value map.
+	 * @param mixed                   $yaml_map YAML key-value map or comma-separated string.
 	 * @param array<int, string|null> $env_vars Ordered env strings (lowest to highest precedence).
 	 * @return array<string, string>
 	 */
@@ -374,6 +378,8 @@ final class Config {
 					$result[ trim( $name ) ] = trim( (string) $value );
 				}
 			}
+		} elseif ( is_string( $yaml_map ) && '' !== trim( $yaml_map ) ) {
+			$result = OtlpTransport::parse_headers_string( $yaml_map );
 		}
 
 		foreach ( $env_vars as $raw ) {

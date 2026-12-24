@@ -182,6 +182,7 @@ final class PrivacySanitizerTest extends TestCase {
 				'cloud.provider'         => 'acme-host',
 				'cloud.region'           => 'us-east-1',
 				'api_key'                => 'super-secret',
+				'db.pwd'                 => 'hunter2',
 				'user.email'             => 'alice@example.com',
 				'auth.token'             => 'bearer-123',
 				'123invalid'             => 'bad-key',

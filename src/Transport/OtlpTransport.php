@@ -20,7 +20,8 @@ use WP_CLI\Telemetry\Telemetry;
  */
 final class OtlpTransport implements TransportInterface {
 
-	private const PATH_TRACES = '/v1/traces';
+	private const PATH_TRACES    = '/v1/traces';
+	private const MAX_BATCH_SIZE = 50;
 
 	/** @var string */
 	private $endpoint;
@@ -100,11 +101,6 @@ final class OtlpTransport implements TransportInterface {
 			);
 		}
 
-		$body = json_encode( $this->format_payload( $events ), JSON_UNESCAPED_SLASHES );
-		if ( false === $body ) {
-			return new TransportResult( false, 0, 0, '', 'Failed to encode OTLP JSON payload.' );
-		}
-
 		$headers = array_merge(
 			[
 				'Content-Type' => 'application/json',
@@ -114,22 +110,37 @@ final class OtlpTransport implements TransportInterface {
 			$this->headers
 		);
 
-		$response = null !== $this->http_sender
-			? ( $this->http_sender )( $url, $body, $headers, $this->timeout )
-			: self::send_http_post( $url, $body, $headers, $this->timeout );
+		$total_sent  = 0;
+		$last_status = 0;
+		$last_body   = '';
 
-		$status_code = $response['status_code'];
-		if ( $status_code >= 200 && $status_code < 300 ) {
-			return new TransportResult( true, count( $events ), $status_code, $response['body'] );
+		foreach ( array_chunk( $events, self::MAX_BATCH_SIZE ) as $batch ) {
+			$body = json_encode( $this->format_payload( $batch ), JSON_UNESCAPED_SLASHES );
+			if ( false === $body ) {
+				return new TransportResult( false, $total_sent, $last_status, $last_body, 'Failed to encode OTLP JSON payload.' );
+			}
+
+			$response = null !== $this->http_sender
+				? ( $this->http_sender )( $url, $body, $headers, $this->timeout )
+				: self::send_http_post( $url, $body, $headers, $this->timeout );
+
+			$last_status = $response['status_code'];
+			$last_body   = $response['body'];
+
+			if ( '' !== $response['error'] || $last_status < 200 || $last_status >= 300 ) {
+				return new TransportResult(
+					false,
+					$total_sent,
+					$last_status,
+					$last_body,
+					'' !== $response['error'] ? $response['error'] : sprintf( 'HTTP %d', $last_status )
+				);
+			}
+
+			$total_sent += count( $batch );
 		}
 
-		return new TransportResult(
-			false,
-			0,
-			$status_code,
-			$response['body'],
-			'' !== $response['error'] ? $response['error'] : sprintf( 'HTTP %d', $status_code )
-		);
+		return new TransportResult( true, $total_sent, $last_status, $last_body );
 	}
 
 	/**
@@ -199,7 +210,7 @@ final class OtlpTransport implements TransportInterface {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Runs in standalone worker without WordPress.
 		$path = parse_url( $this->endpoint, PHP_URL_PATH );
 		if ( is_string( $path ) && self::PATH_TRACES === substr( rtrim( $path, '/' ), -strlen( self::PATH_TRACES ) ) ) {
-			return $this->endpoint;
+			return (string) preg_replace( '~/+(?=$|\?|#)~', '', $this->endpoint );
 		}
 
 		return rtrim( $this->endpoint, '/' ) . self::PATH_TRACES;
@@ -337,6 +348,14 @@ final class OtlpTransport implements TransportInterface {
 			$error  = curl_error( $ch );
 			// phpcs:enable
 
+			if ( false === $result ) {
+				return [
+					'status_code' => 0,
+					'body'        => '',
+					'error'       => '' !== $error ? $error : 'Unknown cURL error.',
+				];
+			}
+
 			return [
 				'status_code' => $status,
 				'body'        => is_string( $result ) ? $result : '',
@@ -377,6 +396,14 @@ final class OtlpTransport implements TransportInterface {
 			restore_error_handler();
 		}
 
+		if ( false === $result ) {
+			return [
+				'status_code' => 0,
+				'body'        => '',
+				'error'       => '' !== $error_message ? $error_message : 'HTTP stream request failed.',
+			];
+		}
+
 		$status = 0;
 		if ( isset( $http_response_header[0] ) && 1 === preg_match( '#^HTTP/\S+\s+(\d{3})#', $http_response_header[0], $m ) ) {
 			$status = (int) $m[1];
@@ -384,8 +411,8 @@ final class OtlpTransport implements TransportInterface {
 
 		return [
 			'status_code' => $status,
-			'body'        => is_string( $result ) ? $result : '',
-			'error'       => false === $result && '' !== $error_message ? $error_message : '',
+			'body'        => $result,
+			'error'       => '',
 		];
 	}
 

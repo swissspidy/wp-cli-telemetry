@@ -793,9 +793,7 @@ final class TelemetryCommand extends WP_CLI_Command {
 		$clear_all     = (bool) Utils\get_flag_value( $assoc_args, 'all', false );
 
 		$clear_history_fn = static function () use ( $telemetry, $config ) {
-			$store = $telemetry->create_history_store( $config );
-			$count = $store->count();
-			return $store->clear() ? $count : false;
+			return $telemetry->create_history_store( $config )->clear();
 		};
 
 		if ( $clear_all ) {

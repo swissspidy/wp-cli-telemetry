@@ -52,7 +52,13 @@ namespace WP_CLI\Telemetry;
  */
 final class HistoryStore {
 
-	private const FILENAME = 'history.jsonl';
+	private const FILENAME            = 'history.jsonl';
+	private const LOCK_FILENAME       = 'history.lock';
+	private const LEGACY_SQLITE_FILES = [
+		'history.sqlite',
+		'history.sqlite-wal',
+		'history.sqlite-shm',
+	];
 
 	/** @var string */
 	private $directory;
@@ -90,7 +96,7 @@ final class HistoryStore {
 	}
 
 	/**
-	 * Record a single telemetry event and prune expired/excess entries.
+	 * Record a single telemetry event and prune expired/excess entries atomically.
 	 *
 	 * @param Event  $event           Anonymized telemetry event.
 	 * @param string $delivery_status One of `Dispatcher::STATUS_*`.
@@ -131,66 +137,81 @@ final class HistoryStore {
 			return false;
 		}
 
-		$path = $this->get_path();
-		$fp   = @fopen( $path, 'c+b' );
-		if ( false === $fp ) {
-			return false;
-		}
+		return (bool) $this->with_lock(
+			LOCK_EX,
+			function () use ( $encoded ): bool {
+				$path   = $this->get_path();
+				$cutoff = time() - ( $this->retention_days * 86400 );
+				$lines  = [];
 
-		$locked = false;
-		try {
-			if ( ! flock( $fp, LOCK_EX ) ) {
-				return false;
-			}
-			$locked = true;
-
-			$cutoff = time() - ( $this->retention_days * 86400 );
-			$lines  = [];
-			$raw    = stream_get_contents( $fp );
-			if ( is_string( $raw ) && '' !== trim( $raw ) ) {
-				foreach ( explode( "\n", trim( $raw ) ) as $line ) {
-					$decoded = self::decode_record( $line );
-					if ( null !== $decoded && $decoded['recorded_at'] >= $cutoff ) {
-						$lines[] = trim( $line );
+				if ( is_file( $path ) && is_readable( $path ) ) {
+					$raw = @file_get_contents( $path );
+					if ( false === $raw ) {
+						return false;
+					}
+					if ( '' !== trim( $raw ) ) {
+						foreach ( explode( "\n", trim( $raw ) ) as $line ) {
+							$decoded = self::decode_record( $line );
+							if ( null !== $decoded && $decoded['recorded_at'] >= $cutoff ) {
+								$lines[] = trim( $line );
+							}
+						}
 					}
 				}
-			}
 
-			$lines[] = $encoded;
-			if ( count( $lines ) > $this->max_events ) {
-				$lines = array_slice( $lines, -$this->max_events );
-			}
+				$lines[] = $encoded;
+				if ( count( $lines ) > $this->max_events ) {
+					$lines = array_slice( $lines, -$this->max_events );
+				}
 
-			rewind( $fp );
-			ftruncate( $fp, 0 );
-			fwrite( $fp, implode( "\n", $lines ) . "\n" );
-			fflush( $fp );
-		} finally {
-			if ( $locked ) {
-				flock( $fp, LOCK_UN );
-			}
-			fclose( $fp );
-		}
-
-		@chmod( $path, 0600 );
-
-		return true;
+				return $this->atomic_write( $path, implode( "\n", $lines ) . "\n" );
+			},
+			false
+		);
 	}
 
 	/**
-	 * Query recent history records in reverse chronological order.
+	 * Query recent history records in reverse chronological order by event timestamp.
 	 *
 	 * @param int         $limit   Maximum rows to return.
-	 * @param int|null    $days    Optional lookback window in days (null or 0 = all).
+	 * @param int|null    $days    Optional lookback window in days (null or 0 = full retention window).
 	 * @param string|null $command Optional exact command name or prefix filter.
 	 * @param string|null $outcome Optional outcome filter ("success" or "error").
 	 * @return array<int, HistoryRecord>
 	 */
 	public function query( int $limit = 20, ?int $days = null, ?string $command = null, ?string $outcome = null ): array {
 		$records = $this->read_records( $days, $command, $outcome );
-		$records = array_reverse( $records );
+		$indexed = [];
+		foreach ( $records as $order => $record ) {
+			$indexed[] = [
+				'order'  => $order,
+				'record' => $record,
+			];
+		}
 
-		return $limit > 0 ? array_slice( $records, 0, $limit ) : $records;
+		usort(
+			$indexed,
+			static function ( array $a, array $b ): int {
+				$time_cmp = $b['record']['recorded_at'] <=> $a['record']['recorded_at'];
+				if ( 0 !== $time_cmp ) {
+					return $time_cmp;
+				}
+				$ts_cmp = strcmp( $b['record']['timestamp'], $a['record']['timestamp'] );
+				if ( 0 !== $ts_cmp ) {
+					return $ts_cmp;
+				}
+				return $b['order'] <=> $a['order'];
+			}
+		);
+
+		$sorted = array_map(
+			static function ( array $item ): array {
+				return $item['record'];
+			},
+			$indexed
+		);
+
+		return $limit > 0 ? array_slice( $sorted, 0, $limit ) : $sorted;
 	}
 
 	/**
@@ -351,17 +372,54 @@ final class HistoryStore {
 	}
 
 	/**
-	 * Delete all stored local history records.
+	 * Delete all stored local history records (including any legacy SQLite files) under an exclusive lock.
 	 *
-	 * @return bool
+	 * @return int|false Number of deleted records, or false on failure.
 	 */
-	public function clear(): bool {
-		$path = $this->get_path();
-		return ! is_file( $path ) || @unlink( $path );
+	public function clear() {
+		if ( ! is_dir( $this->directory ) ) {
+			return 0;
+		}
+
+		$result = $this->with_lock(
+			LOCK_EX,
+			function () {
+				$path   = $this->get_path();
+				$count  = 0;
+				$cutoff = time() - ( $this->retention_days * 86400 );
+
+				if ( is_file( $path ) ) {
+					$raw = @file_get_contents( $path );
+					if ( is_string( $raw ) && '' !== trim( $raw ) ) {
+						foreach ( explode( "\n", trim( $raw ) ) as $line ) {
+							$record = self::decode_record( $line );
+							if ( null !== $record && $record['recorded_at'] >= $cutoff ) {
+								++$count;
+							}
+						}
+					}
+					if ( ! @unlink( $path ) && is_file( $path ) ) {
+						return false;
+					}
+				}
+
+				foreach ( self::LEGACY_SQLITE_FILES as $legacy_name ) {
+					$legacy_path = $this->directory . '/' . $legacy_name;
+					if ( is_file( $legacy_path ) && ! @unlink( $legacy_path ) && is_file( $legacy_path ) ) {
+						return false;
+					}
+				}
+
+				return $count;
+			},
+			false
+		);
+
+		return is_int( $result ) ? $result : false;
 	}
 
 	/**
-	 * Read and filter history records from disk.
+	 * Read and filter history records from disk under a shared lock, always enforcing retention.
 	 *
 	 * @param int|null    $days    Optional lookback window in days.
 	 * @param string|null $command Optional exact command or prefix filter.
@@ -374,22 +432,29 @@ final class HistoryStore {
 			return [];
 		}
 
-		$raw = @file_get_contents( $path );
-		if ( false === $raw || '' === trim( $raw ) ) {
+		$raw = $this->with_lock(
+			LOCK_SH,
+			static function () use ( $path ) {
+				return is_file( $path ) ? @file_get_contents( $path ) : '';
+			},
+			false
+		);
+		if ( ! is_string( $raw ) || '' === trim( $raw ) ) {
 			return [];
 		}
 
-		$cutoff  = ( null !== $days && $days > 0 ) ? time() - ( $days * 86400 ) : null;
-		$cmd     = null !== $command && '' !== trim( $command ) ? strtolower( trim( $command ) ) : null;
-		$out     = null !== $outcome && '' !== trim( $outcome ) ? strtolower( trim( $outcome ) ) : null;
-		$records = [];
+		$effective_days = ( null !== $days && $days > 0 ) ? min( $days, $this->retention_days ) : $this->retention_days;
+		$cutoff         = time() - ( $effective_days * 86400 );
+		$cmd            = null !== $command && '' !== trim( $command ) ? strtolower( trim( $command ) ) : null;
+		$out            = null !== $outcome && '' !== trim( $outcome ) ? strtolower( trim( $outcome ) ) : null;
+		$records        = [];
 
 		foreach ( explode( "\n", trim( $raw ) ) as $line ) {
 			$record = self::decode_record( $line );
 			if ( null === $record ) {
 				continue;
 			}
-			if ( null !== $cutoff && $record['recorded_at'] < $cutoff ) {
+			if ( $record['recorded_at'] < $cutoff ) {
 				continue;
 			}
 			if ( null !== $cmd && $record['command_name'] !== $cmd && 0 !== strpos( $record['command_name'], $cmd . ' ' ) ) {
@@ -402,6 +467,105 @@ final class HistoryStore {
 		}
 
 		return $records;
+	}
+
+	/**
+	 * Run a callback while holding a shared or exclusive flock on the stable history lock file.
+	 *
+	 * @template T
+	 * @param int<0, 7>    $operation `LOCK_SH` or `LOCK_EX`.
+	 * @param callable():T $callback  Work to execute while locked.
+	 * @param T            $fallback  Value returned if locking fails.
+	 * @return T
+	 */
+	private function with_lock( int $operation, callable $callback, $fallback ) {
+		$lock_path = $this->directory . '/' . self::LOCK_FILENAME;
+		$fp        = @fopen( $lock_path, 'c+b' );
+		if ( false === $fp ) {
+			return $fallback;
+		}
+
+		@chmod( $lock_path, 0600 );
+
+		$locked = false;
+		try {
+			if ( ! flock( $fp, $operation ) ) {
+				return $fallback;
+			}
+			$locked = true;
+			return $callback();
+		} finally {
+			if ( $locked ) {
+				flock( $fp, LOCK_UN );
+			}
+			fclose( $fp );
+		}
+	}
+
+	/**
+	 * Atomically write history contents to disk, restricting permissions to 0600 before writing bytes.
+	 *
+	 * @param string $target_path Final history file path.
+	 * @param string $content     Serialized JSONL contents.
+	 * @return bool
+	 */
+	private function atomic_write( string $target_path, string $content ): bool {
+		try {
+			$suffix = bin2hex( random_bytes( 6 ) );
+		} catch ( \Throwable $e ) {
+			$suffix = uniqid( '', true );
+		}
+
+		$tmp = $target_path . '.tmp.' . $suffix;
+		$fp  = @fopen( $tmp, 'x+b' );
+		if ( false === $fp ) {
+			return false;
+		}
+
+		if ( 'Windows' !== PHP_OS_FAMILY && ! @chmod( $tmp, 0600 ) ) {
+			fclose( $fp );
+			@unlink( $tmp );
+			return false;
+		}
+
+		$length  = strlen( $content );
+		$written = 0;
+		$ok      = true;
+
+		while ( $written < $length ) {
+			$chunk = fwrite( $fp, substr( $content, $written ) );
+			if ( false === $chunk || 0 === $chunk ) {
+				$ok = false;
+				break;
+			}
+			$written += $chunk;
+		}
+
+		if ( $ok && ! fflush( $fp ) ) {
+			$ok = false;
+		}
+
+		if ( ! fclose( $fp ) ) {
+			$ok = false;
+		}
+
+		if ( ! $ok ) {
+			@unlink( $tmp );
+			return false;
+		}
+
+		if ( ! @rename( $tmp, $target_path ) ) {
+			if ( 'Windows' === PHP_OS_FAMILY && is_file( $target_path ) ) {
+				@unlink( $target_path );
+				if ( @rename( $tmp, $target_path ) ) {
+					return true;
+				}
+			}
+			@unlink( $tmp );
+			return false;
+		}
+
+		return true;
 	}
 
 	/**

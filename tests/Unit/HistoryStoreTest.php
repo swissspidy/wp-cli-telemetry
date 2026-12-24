@@ -67,11 +67,19 @@ final class HistoryStoreTest extends TestCase {
 		$this->assertSame( 'format', $summary['top_flags'][0]['flag'] );
 		$this->assertSame( 2, $summary['top_flags'][0]['uses'] );
 
-		$this->assertTrue( $store->clear() );
+		// Legacy SQLite files are also removed by clear().
+		file_put_contents( $this->temp_dir . '/history.sqlite', 'legacy' );
+		file_put_contents( $this->temp_dir . '/history.sqlite-wal', 'wal' );
+		file_put_contents( $this->temp_dir . '/history.sqlite-shm', 'shm' );
+
+		$this->assertSame( 4, $store->clear() );
 		$this->assertSame( 0, $store->count() );
+		$this->assertFileDoesNotExist( $this->temp_dir . '/history.sqlite' );
+		$this->assertFileDoesNotExist( $this->temp_dir . '/history.sqlite-wal' );
+		$this->assertFileDoesNotExist( $this->temp_dir . '/history.sqlite-shm' );
 	}
 
-	public function test_max_events_and_retention_pruning(): void {
+	public function test_max_events_retention_on_read_and_timestamp_ordering(): void {
 		$store = new HistoryStore( $this->temp_dir, 30, 10 );
 
 		for ( $i = 1; $i <= 15; $i++ ) {
@@ -79,7 +87,7 @@ final class HistoryStoreTest extends TestCase {
 		}
 		$this->assertSame( 10, $store->count() );
 
-		// Expired record older than retention window is dropped on next record().
+		// Expired record older than retention window is excluded on read even without a new write.
 		$expired_arr              = $this->make_event( 'core version', CommandInspector::ORIGIN_BUNDLED, 50 )->to_array();
 		$expired_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - ( 20 * 86400 ) );
 		$expired                  = Event::from_array( $expired_arr );
@@ -90,9 +98,21 @@ final class HistoryStoreTest extends TestCase {
 		$this->assertSame( 1, $long->count() );
 
 		$short = new HistoryStore( $short_dir, 5, 50 );
-		$this->assertTrue( $short->record( $this->make_event( 'plugin list', CommandInspector::ORIGIN_BUNDLED, 50 ), Dispatcher::STATUS_LOCAL_ONLY ) );
-		$this->assertSame( 1, $short->count() );
-		$this->assertSame( 'plugin list', $short->query( 5 )[0]['command_name'] );
+		$this->assertSame( 0, $short->count() );
+		$this->assertSame( [], $short->query( 5 ) );
+		$this->assertSame( 0, $short->summarize( 0 )['total_runs'] );
+
+		// query() sorts by event timestamp descending even if events arrive out of order.
+		$order_dir              = $this->temp_dir . '/ordering';
+		$order_store            = new HistoryStore( $order_dir, 30, 50 );
+		$newer_arr              = $this->make_event( 'plugin list', CommandInspector::ORIGIN_BUNDLED, 50 )->to_array();
+		$newer_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - 5 );
+		$older_arr              = $this->make_event( 'core version', CommandInspector::ORIGIN_BUNDLED, 50 )->to_array();
+		$older_arr['timestamp'] = gmdate( 'Y-m-d\TH:i:s.000000\Z', time() - 60 );
+
+		$this->assertTrue( $order_store->record( Event::from_array( $newer_arr ), Dispatcher::STATUS_LOCAL_ONLY ) );
+		$this->assertTrue( $order_store->record( Event::from_array( $older_arr ), Dispatcher::STATUS_LOCAL_ONLY ) );
+		$this->assertSame( 'plugin list', $order_store->query( 1 )[0]['command_name'] );
 	}
 
 	/**
