@@ -28,8 +28,7 @@
     "wp-cli/wp-cli-tests": "^5"
   },
   "suggest": {
-    "ext-curl": "Recommended for fast, reliable HTTP telemetry delivery (falls back to PHP streams if unavailable).",
-    "ext-pdo_sqlite": "Recommended for fast local usage stats and audit logs (falls back to JSONL if unavailable)."
+    "ext-curl": "Recommended for fast, reliable HTTP telemetry delivery (falls back to PHP streams if unavailable)."
   },
   "config": {
     "process-timeout": 7200,

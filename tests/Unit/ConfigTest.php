@@ -5,7 +5,6 @@ declare( strict_types=1 );
 namespace WP_CLI\Telemetry\Tests\Unit;
 
 use WP_CLI\Telemetry\Config;
-use WP_CLI\Telemetry\Transport\OtlpTransport;
 use WP_CLI\Tests\TestCase;
 
 final class ConfigTest extends TestCase {
@@ -16,15 +15,11 @@ final class ConfigTest extends TestCase {
 		$this->assertTrue( $config->enabled );
 		$this->assertNull( $config->disabled_reason );
 		$this->assertSame( Config::TRANSPORT_OTLP, $config->transport );
-		$this->assertSame( OtlpTransport::SIGNAL_TRACES, $config->otlp_signal );
 		$this->assertSame( [], $config->otlp_headers );
 		$this->assertFalse( $config->otlp_endpoint_is_signal_specific );
 		$this->assertSame( Config::MODE_ASYNC, $config->mode );
 		$this->assertFalse( $config->include_custom_commands );
 		$this->assertTrue( $config->local_history );
-		$this->assertSame( Config::HISTORY_DRIVER_AUTO, $config->history_driver );
-		$this->assertSame( Config::DEFAULT_HISTORY_RETENTION_DAYS, $config->history_retention_days );
-		$this->assertSame( Config::DEFAULT_HISTORY_MAX_EVENTS, $config->history_max_events );
 		$this->assertSame( '/tmp/wp-telemetry-test', $config->storage_dir );
 		$this->assertFalse( $config->is_transport_configured() );
 		$this->assertFalse( $config->will_deliver_events() );
@@ -57,118 +52,78 @@ final class ConfigTest extends TestCase {
 		$this->assertTrue( $config->will_deliver_events() );
 	}
 
-	public function test_signal_specific_otel_endpoint_and_headers_take_precedence(): void {
+	public function test_traces_specific_otel_endpoint_and_headers_take_precedence(): void {
 		$config = Config::from_sources(
 			[
-				'otlp_signal'  => 'logs',
 				'otlp_headers' => [
 					'x-source' => 'yaml',
 				],
 			],
 			[],
 			[
-				'OTEL_EXPORTER_OTLP_ENDPOINT'      => 'https://generic.example.com',
-				'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT' => 'https://loki.example.com/otlp/v1/logs',
-				'OTEL_EXPORTER_OTLP_HEADERS'       => 'x-source=generic,x-team=core',
-				'OTEL_EXPORTER_OTLP_LOGS_HEADERS'  => 'x-source=logs-env',
+				'OTEL_EXPORTER_OTLP_ENDPOINT'        => 'https://generic.example.com',
+				'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT' => 'https://tempo.example.com/otlp/v1/traces',
+				'OTEL_EXPORTER_OTLP_HEADERS'         => 'x-source=generic,x-team=core',
+				'OTEL_EXPORTER_OTLP_TRACES_HEADERS'  => 'x-source=traces-env',
 			],
 			'/tmp/wp-telemetry-test'
 		);
 
-		$this->assertSame( OtlpTransport::SIGNAL_LOGS, $config->otlp_signal );
-		$this->assertSame( 'https://loki.example.com/otlp/v1/logs', $config->endpoint );
+		$this->assertSame( 'https://tempo.example.com/otlp/v1/traces', $config->endpoint );
 		$this->assertTrue( $config->otlp_endpoint_is_signal_specific );
 		$this->assertSame(
 			[
-				'x-source' => 'logs-env',
+				'x-source' => 'traces-env',
 				'x-team'   => 'core',
 			],
 			$config->otlp_headers
 		);
 	}
 
-	public function test_do_not_track_disables_telemetry(): void {
-		$config = Config::from_sources(
-			[ 'enabled' => true ],
-			[ 'enabled' => true ],
-			[ 'DO_NOT_TRACK' => '1' ],
-			'/tmp/wp-telemetry-test'
-		);
+	public function test_opt_out_controls_always_disable_telemetry(): void {
+		$dnt = Config::from_sources( [ 'enabled' => true ], [ 'enabled' => true ], [ 'DO_NOT_TRACK' => '1' ], '/tmp/t' );
+		$this->assertFalse( $dnt->enabled );
+		$this->assertStringContainsString( 'DO_NOT_TRACK', (string) $dnt->disabled_reason );
 
-		$this->assertFalse( $config->enabled );
-		$this->assertStringContainsString( 'DO_NOT_TRACK', (string) $config->disabled_reason );
+		$env_off = Config::from_sources( [ 'enabled' => true ], [ 'enabled' => true ], [ 'WP_CLI_TELEMETRY_DISABLED' => 'true' ], '/tmp/t' );
+		$this->assertFalse( $env_off->enabled );
+		$this->assertStringContainsString( 'WP_CLI_TELEMETRY_DISABLED', (string) $env_off->disabled_reason );
+
+		$yaml_off = Config::from_sources( [ 'enabled' => false ], [ 'enabled' => true ], [], '/tmp/t' );
+		$this->assertFalse( $yaml_off->enabled );
+		$this->assertStringContainsString( 'wp-cli.yml', (string) $yaml_off->disabled_reason );
+
+		$local_off = Config::from_sources( [], [ 'enabled' => false ], [], '/tmp/t' );
+		$this->assertFalse( $local_off->enabled );
+		$this->assertStringContainsString( 'wp telemetry disable', (string) $local_off->disabled_reason );
 	}
 
-	public function test_wp_cli_telemetry_disabled_env_disables_telemetry(): void {
-		$config = Config::from_sources(
-			[ 'enabled' => true ],
-			[ 'enabled' => true ],
-			[ 'WP_CLI_TELEMETRY_DISABLED' => 'true' ],
-			'/tmp/wp-telemetry-test'
-		);
-
-		$this->assertFalse( $config->enabled );
-		$this->assertStringContainsString( 'WP_CLI_TELEMETRY_DISABLED', (string) $config->disabled_reason );
-	}
-
-	public function test_yaml_and_local_disable_flags_are_respected(): void {
-		$yaml_disabled = Config::from_sources(
-			[ 'enabled' => false ],
-			[ 'enabled' => true ],
-			[],
-			'/tmp/wp-telemetry-test'
-		);
-		$this->assertFalse( $yaml_disabled->enabled );
-		$this->assertStringContainsString( 'wp-cli.yml', (string) $yaml_disabled->disabled_reason );
-
-		$local_disabled = Config::from_sources(
-			[],
-			[ 'enabled' => false ],
-			[],
-			'/tmp/wp-telemetry-test'
-		);
-		$this->assertFalse( $local_disabled->enabled );
-		$this->assertStringContainsString( 'wp telemetry disable', (string) $local_disabled->disabled_reason );
-	}
-
-	public function test_env_overrides_yaml_and_clamps_history_settings(): void {
+	public function test_env_overrides_yaml_and_clamps_timeout(): void {
 		$config = Config::from_sources(
 			[
-				'transport'              => 'file',
-				'endpoint'               => '/tmp/yaml.jsonl',
-				'mode'                   => 'async',
-				'local_history'          => true,
-				'history_driver'         => 'sqlite',
-				'history_retention_days' => 30,
+				'transport'     => 'file',
+				'endpoint'      => '/tmp/yaml.jsonl',
+				'mode'          => 'async',
+				'local_history' => true,
 			],
 			[],
 			[
 				'WP_CLI_TELEMETRY_TRANSPORT'               => 'otlp',
 				'WP_CLI_TELEMETRY_ENDPOINT'                => 'https://otlp.example.com',
-				'WP_CLI_TELEMETRY_API_KEY'                 => 'bearer_token',
 				'WP_CLI_TELEMETRY_MODE'                    => 'sync',
 				'WP_CLI_TELEMETRY_INCLUDE_CUSTOM_COMMANDS' => '1',
 				'WP_CLI_TELEMETRY_LOCAL_HISTORY'           => '0',
-				'WP_CLI_TELEMETRY_HISTORY_DRIVER'          => 'jsonl',
-				'WP_CLI_TELEMETRY_HISTORY_RETENTION_DAYS'  => '99999',
-				'WP_CLI_TELEMETRY_HISTORY_MAX_EVENTS'      => '5',
 				'WP_CLI_TELEMETRY_TIMEOUT'                 => '99',
-				'WP_CLI_TELEMETRY_FLUSH_INTERVAL'          => '-5',
 			],
 			'/tmp/wp-telemetry-test'
 		);
 
 		$this->assertSame( Config::TRANSPORT_OTLP, $config->transport );
 		$this->assertSame( 'https://otlp.example.com', $config->endpoint );
-		$this->assertSame( 'bearer_token', $config->api_key );
 		$this->assertSame( Config::MODE_SYNC, $config->mode );
 		$this->assertTrue( $config->include_custom_commands );
 		$this->assertFalse( $config->local_history );
-		$this->assertSame( Config::HISTORY_DRIVER_JSONL, $config->history_driver );
-		$this->assertSame( 3650, $config->history_retention_days );
-		$this->assertSame( 10, $config->history_max_events );
 		$this->assertSame( 10.0, $config->timeout );
-		$this->assertSame( 0, $config->flush_interval );
 	}
 
 	public function test_unknown_transport_falls_back_to_otlp_and_null_does_not_deliver(): void {
@@ -189,7 +144,6 @@ final class ConfigTest extends TestCase {
 			[
 				'transport'           => 'otlp',
 				'endpoint'            => 'https://otlp.example.com',
-				'otlp_signal'         => 'logs',
 				'otlp_headers'        => [
 					'Authorization' => 'Bearer abc',
 					'x-dataset'     => 'wp-cli',
@@ -198,9 +152,7 @@ final class ConfigTest extends TestCase {
 					'deployment.environment' => 'production',
 					'cloud.provider'         => 'acme-host',
 				],
-				'api_key'             => 'secret-xyz',
 				'timeout'             => 4.5,
-				'max_queue_size'      => 120,
 			],
 			[],
 			[],
@@ -211,7 +163,6 @@ final class ConfigTest extends TestCase {
 
 		$this->assertSame( 'otlp', $restored->transport );
 		$this->assertSame( 'https://otlp.example.com', $restored->endpoint );
-		$this->assertSame( 'logs', $restored->otlp_signal );
 		$this->assertSame(
 			[
 				'Authorization' => 'Bearer abc',
@@ -226,9 +177,7 @@ final class ConfigTest extends TestCase {
 			],
 			$restored->resource_attributes
 		);
-		$this->assertSame( 'secret-xyz', $restored->api_key );
 		$this->assertSame( 4.5, $restored->timeout );
-		$this->assertSame( 120, $restored->max_queue_size );
 		$this->assertSame( '/tmp/wp-telemetry-worker', $restored->storage_dir );
 	}
 
@@ -259,7 +208,6 @@ final class ConfigTest extends TestCase {
 	}
 
 	public function test_require_opt_in_policy_and_local_preferences(): void {
-		// Disabled by default when require_opt_in is true and user has not opted in.
 		$pending = Config::from_sources(
 			[
 				'endpoint'       => 'http://127.0.0.1:4318',
@@ -273,7 +221,6 @@ final class ConfigTest extends TestCase {
 		$this->assertFalse( $pending->enabled );
 		$this->assertStringContainsString( 'Opt-in required', (string) $pending->disabled_reason );
 
-		// Enabled once the user explicitly opts in via config.json (`wp telemetry enable`).
 		$opted_in = Config::from_sources(
 			[
 				'endpoint'       => 'http://127.0.0.1:4318',
@@ -286,33 +233,12 @@ final class ConfigTest extends TestCase {
 		$this->assertTrue( $opted_in->enabled );
 		$this->assertSame( 'http://127.0.0.1:4318', $opted_in->endpoint );
 
-		// Enabled via WP_CLI_TELEMETRY_ENABLED=1 env var.
-		$opted_in_env = Config::from_sources(
-			[ 'require_opt_in' => true ],
-			[],
-			[ 'WP_CLI_TELEMETRY_ENABLED' => '1' ],
-			'/tmp/wp-telemetry-opt-in'
-		);
+		$opted_in_env = Config::from_sources( [ 'require_opt_in' => true ], [], [ 'WP_CLI_TELEMETRY_ENABLED' => '1' ], '/tmp/t' );
 		$this->assertTrue( $opted_in_env->enabled );
 
-		// Explicit opt-out (`wp telemetry disable` or `DO_NOT_TRACK`) always wins over WP_CLI_TELEMETRY_ENABLED.
-		$disabled_local = Config::from_sources(
-			[ 'require_opt_in' => true ],
-			[ 'enabled' => false ],
-			[ 'WP_CLI_TELEMETRY_ENABLED' => '1' ],
-			'/tmp/wp-telemetry-opt-in'
-		);
+		$disabled_local = Config::from_sources( [ 'require_opt_in' => true ], [ 'enabled' => false ], [ 'WP_CLI_TELEMETRY_ENABLED' => '1' ], '/tmp/t' );
 		$this->assertFalse( $disabled_local->enabled );
 
-		$disabled_dnt = Config::from_sources(
-			[ 'require_opt_in' => true ],
-			[ 'enabled' => true ],
-			[ 'DO_NOT_TRACK' => '1' ],
-			'/tmp/wp-telemetry-opt-in'
-		);
-		$this->assertFalse( $disabled_dnt->enabled );
-
-		// Local-only choice beats YAML transport & endpoint, while local endpoint acts as fallback for OTLP only.
 		$local_only = Config::from_sources(
 			[
 				'transport' => 'otlp',
@@ -351,6 +277,6 @@ final class ConfigTest extends TestCase {
 			'/tmp/wp-telemetry-opt-in'
 		);
 		$this->assertSame( Config::TRANSPORT_FILE, $file_transport->transport );
-		$this->assertSame( '', $file_transport->endpoint );
+		$this->assertSame( '/tmp/wp-telemetry-opt-in/events.jsonl', $file_transport->endpoint );
 	}
 }

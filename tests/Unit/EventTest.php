@@ -5,7 +5,7 @@ declare( strict_types=1 );
 namespace WP_CLI\Telemetry\Tests\Unit;
 
 use InvalidArgumentException;
-use WP_CLI\Telemetry\CoreCommands;
+use WP_CLI\Telemetry\CommandInspector;
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\EventCollector;
 use WP_CLI\Tests\TestCase;
@@ -49,7 +49,7 @@ final class EventTest extends TestCase {
 			],
 			[ 'SHELL' => '/bin/bash' ],
 			[
-				'origin'         => CoreCommands::ORIGIN_BUNDLED,
+				'origin'         => CommandInspector::ORIGIN_BUNDLED,
 				'package'        => 'wp-cli/extension-command',
 				'peak_memory_mb' => 32.5,
 			]
@@ -59,7 +59,7 @@ final class EventTest extends TestCase {
 		$restored = Event::from_array( $array );
 
 		$this->assertSame( $array, $restored->to_array() );
-		$this->assertSame( CoreCommands::ORIGIN_BUNDLED, $restored->command['origin'] );
+		$this->assertSame( CommandInspector::ORIGIN_BUNDLED, $restored->command['origin'] );
 		$this->assertSame( 'wp-cli/extension-command', $restored->command['package'] );
 		$this->assertSame( 32.5, $restored->command['peak_memory_mb'] );
 		$this->assertSame( '6-15', $restored->wordpress['active_plugins_bucket'] );
@@ -136,15 +136,12 @@ final class EventTest extends TestCase {
 		];
 
 		$restored = Event::from_array( $legacy );
-		$this->assertSame( CoreCommands::ORIGIN_BUNDLED, $restored->command['origin'] );
+		$this->assertSame( CommandInspector::ORIGIN_BUNDLED, $restored->command['origin'] );
 		$this->assertNull( $restored->command['package'] );
 		$this->assertSame( 0, $restored->environment['installed_packages_count'] );
 		$this->assertSame( [], $restored->environment['official_packages'] );
 
-		$otlp    = new \WP_CLI\Telemetry\Transport\OtlpTransport(
-			new \WP_CLI\Telemetry\Http\CurlHttpClient(),
-			'https://otlp.example.com'
-		);
+		$otlp    = new \WP_CLI\Telemetry\Transport\OtlpTransport( 'https://otlp.example.com' );
 		$payload = $otlp->format_payload( [ $restored ] );
 		$this->assertArrayHasKey( 'resourceSpans', $payload );
 	}

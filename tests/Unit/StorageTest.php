@@ -128,10 +128,9 @@ final class StorageTest extends TestCase {
 		$storage = new Storage( $this->temp_dir );
 		$config  = Config::from_sources(
 			[
-				'transport'   => 'otlp',
-				'api_key'     => 'otlp_worker_secret',
-				'endpoint'    => 'https://otlp.example.com',
-				'otlp_signal' => 'logs',
+				'transport'    => 'otlp',
+				'endpoint'     => 'https://otlp.example.com',
+				'otlp_headers' => [ 'Authorization' => 'Bearer otlp_worker_secret' ],
 			],
 			[],
 			[],
@@ -143,9 +142,8 @@ final class StorageTest extends TestCase {
 		$restored = $storage->read_worker_config();
 		$this->assertNotNull( $restored );
 		$this->assertSame( 'otlp', $restored->transport );
-		$this->assertSame( 'otlp_worker_secret', $restored->api_key );
 		$this->assertSame( 'https://otlp.example.com', $restored->endpoint );
-		$this->assertSame( 'logs', $restored->otlp_signal );
+		$this->assertSame( [ 'Authorization' => 'Bearer otlp_worker_secret' ], $restored->otlp_headers );
 
 		$storage->clear_worker_config();
 		$this->assertNull( $storage->read_worker_config() );

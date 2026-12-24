@@ -9,7 +9,8 @@ declare( strict_types=1 );
 
 namespace WP_CLI\Telemetry;
 
-use WP_CLI\Telemetry\Transport\TransportFactory;
+use WP_CLI\Telemetry\Transport\FileTransport;
+use WP_CLI\Telemetry\Transport\OtlpTransport;
 use WP_CLI\Telemetry\Transport\TransportInterface;
 use WP_CLI\Telemetry\Transport\TransportResult;
 
@@ -25,11 +26,7 @@ final class Dispatcher {
 	public const STATUS_LOCAL_ONLY = 'local_only';
 	public const STATUS_FAILED     = 'failed';
 
-	/**
-	 * Valid per-event delivery status values.
-	 *
-	 * @var array<int, string>
-	 */
+	/** @var array<int, string> */
 	public const DELIVERY_STATUSES = [
 		self::STATUS_SENT,
 		self::STATUS_QUEUED,
@@ -38,41 +35,25 @@ final class Dispatcher {
 		self::STATUS_FAILED,
 	];
 
-	/**
-	 * Local queue and lock storage.
-	 *
-	 * @var Storage
-	 */
+	/** @var Storage */
 	private $storage;
 
-	/**
-	 * Optional explicit transport override.
-	 *
-	 * @var TransportInterface|null
-	 */
+	/** @var TransportInterface|null */
 	private $transport;
 
-	/**
-	 * Optional path to bin/flush.php.
-	 *
-	 * @var string|null
-	 */
+	/** @var string|null */
 	private $worker_script;
 
-	/**
-	 * Optional PHP CLI binary path.
-	 *
-	 * @var string|null
-	 */
+	/** @var string|null */
 	private $php_binary;
 
 	/**
 	 * Constructor.
 	 *
-	 * @param Storage                 $storage        Local queue and lock storage.
-	 * @param TransportInterface|null $transport      Optional explicit transport override.
-	 * @param string|null             $worker_script  Optional path to bin/flush.php.
-	 * @param string|null             $php_binary     Optional PHP CLI binary path.
+	 * @param Storage                 $storage       Local queue and lock storage.
+	 * @param TransportInterface|null $transport     Optional explicit transport override.
+	 * @param string|null             $worker_script Optional path to bin/flush.php.
+	 * @param string|null             $php_binary    Optional PHP CLI binary path.
 	 */
 	public function __construct(
 		Storage $storage,
@@ -89,13 +70,6 @@ final class Dispatcher {
 	/**
 	 * Dispatch a single event according to the configured delivery mode.
 	 *
-	 * Never throws for built-in transports; returns a per-event delivery status:
-	 * - `sent`: confirmed delivered in-process (sync/override/fallback flush).
-	 * - `queued`: accepted into the local queue for background/deferred delivery.
-	 * - `file`: written locally via the `file` transport.
-	 * - `local_only`: skipped because telemetry is disabled or no remote/file transport is active.
-	 * - `failed`: delivery or queue write failed.
-	 *
 	 * @param Event  $event  Telemetry event to send.
 	 * @param Config $config Active telemetry configuration.
 	 * @return string One of `Dispatcher::STATUS_*`.
@@ -105,81 +79,54 @@ final class Dispatcher {
 			return self::STATUS_LOCAL_ONLY;
 		}
 
-		// Programmatic transport overrides cannot be reconstructed by the detached worker process,
-		// so send directly in-process without placing events into the shared built-in queue.
+		// Programmatic overrides run in-process without touching the shared queue.
 		if ( null !== $this->transport ) {
-			return $this->transport->send( [ $event ] )->success
-				? self::STATUS_SENT
-				: self::STATUS_FAILED;
+			return $this->transport->send( [ $event ] )->success ? self::STATUS_SENT : self::STATUS_FAILED;
 		}
 
 		if ( ! $config->is_transport_configured() ) {
 			return self::STATUS_LOCAL_ONLY;
 		}
 
-		// File transport is local disk I/O only — no need to queue and spawn a worker.
 		if ( Config::TRANSPORT_FILE === $config->transport ) {
-			return $this->resolve_transport( $config )->send( [ $event ] )->success
+			$file_transport = self::create_transport( $config );
+			return null !== $file_transport && $file_transport->send( [ $event ] )->success
 				? self::STATUS_FILE
 				: self::STATUS_FAILED;
 		}
 
-		if ( Config::MODE_SYNC === $config->mode ) {
-			if ( ! $this->storage->enqueue( $event ) ) {
-				return self::STATUS_FAILED;
-			}
-
-			$result = $this->flush_now( $config );
-			if ( ! $result->success ) {
-				return self::STATUS_FAILED;
-			}
-
-			return $result->sent_count > 0 ? self::STATUS_SENT : self::STATUS_QUEUED;
-		}
-
-		// Async mode: append to queue and trigger a detached background flush if due.
 		if ( ! $this->storage->enqueue( $event ) ) {
 			return self::STATUS_FAILED;
 		}
 
-		if ( ! $this->should_spawn_worker( $config ) ) {
+		if ( Config::MODE_SYNC === $config->mode ) {
+			return $this->flush_to_status( $config );
+		}
+
+		if ( ! $this->should_spawn_worker() ) {
 			return self::STATUS_QUEUED;
 		}
 
-		if ( ! $this->spawn_background_worker( $config ) ) {
-			// Graceful fallback when proc_open is disabled.
-			$result = $this->flush_now( $config );
-			if ( ! $result->success ) {
-				return self::STATUS_FAILED;
-			}
-
-			return $result->sent_count > 0 ? self::STATUS_SENT : self::STATUS_QUEUED;
-		}
-
-		return self::STATUS_QUEUED;
+		return $this->spawn_background_worker( $config )
+			? self::STATUS_QUEUED
+			: $this->flush_to_status( $config );
 	}
 
 	/**
 	 * Synchronously drain and deliver all queued events under an exclusive flush lock.
-	 *
-	 * The shared queue only holds events intended for the built-in configured transport,
-	 * so constructor-level custom transport overrides are never used to drain it unless
-	 * explicitly passed via the `$transport` parameter. Undelivered events are safely
-	 * re-queued for a future retry.
 	 *
 	 * @param Config                  $config    Active telemetry configuration.
 	 * @param TransportInterface|null $transport Optional explicit per-call transport override.
 	 * @return TransportResult
 	 */
 	public function flush_now( Config $config, ?TransportInterface $transport = null ): TransportResult {
-		if ( null === $transport ) {
-			if ( Config::TRANSPORT_NULL === $config->transport ) {
-				return new TransportResult( false, 0, 0, '', 'Telemetry transport is set to "null" (local-only).' );
-			}
+		$active_transport = $transport ?? self::create_transport( $config );
+		if ( null === $active_transport ) {
+			return new TransportResult( false, 0, 0, '', 'Telemetry transport is set to "null" (local-only).' );
+		}
 
-			if ( ! $config->is_transport_configured() ) {
-				return new TransportResult( false, 0, 0, '', 'Telemetry transport is not configured.' );
-			}
+		if ( null === $transport && ! $config->is_transport_configured() ) {
+			return new TransportResult( false, 0, 0, '', 'Telemetry transport is not configured.' );
 		}
 
 		$lock = $this->storage->acquire_flush_lock();
@@ -195,8 +142,6 @@ final class Dispatcher {
 				return new TransportResult( true, 0 );
 			}
 
-			$active_transport = $transport ?? TransportFactory::create( $config );
-
 			try {
 				$result = $active_transport->send( $events );
 			} catch ( \Throwable $e ) {
@@ -207,8 +152,7 @@ final class Dispatcher {
 			if ( $result->success ) {
 				$this->storage->record_flush_time();
 			} elseif ( $result->sent_count < count( $events ) ) {
-				$remaining = array_slice( $events, $result->sent_count );
-				$this->storage->requeue( $remaining, $clear_epoch_before );
+				$this->storage->requeue( array_slice( $events, $result->sent_count ), $clear_epoch_before );
 			}
 
 			return $result;
@@ -218,90 +162,93 @@ final class Dispatcher {
 	}
 
 	/**
-	 * Resolve the active transport instance.
-	 *
-	 * Explicit `null` (local-only) transport takes precedence over programmatic overrides.
+	 * Resolve the active transport instance, or null for `null` (local-only) transport.
 	 *
 	 * @param Config $config Telemetry configuration.
-	 * @return TransportInterface
+	 * @return TransportInterface|null
 	 */
-	public function resolve_transport( Config $config ): TransportInterface {
-		if ( null !== $this->transport && Config::TRANSPORT_NULL !== $config->transport ) {
-			return $this->transport;
+	public function resolve_transport( Config $config ): ?TransportInterface {
+		if ( Config::TRANSPORT_NULL === $config->transport ) {
+			return null;
 		}
 
-		return TransportFactory::create( $config );
+		return $this->transport ?? self::create_transport( $config );
+	}
+
+	/**
+	 * Instantiate the built-in transport for a Config (or null for local-only mode).
+	 *
+	 * @param Config $config Telemetry configuration.
+	 * @return TransportInterface|null
+	 */
+	public static function create_transport( Config $config ): ?TransportInterface {
+		if ( Config::TRANSPORT_NULL === $config->transport ) {
+			return null;
+		}
+
+		if ( Config::TRANSPORT_FILE === $config->transport ) {
+			$path = '' !== $config->endpoint ? $config->endpoint : rtrim( $config->storage_dir, '/\\' ) . '/events.jsonl';
+			return new FileTransport( $path );
+		}
+
+		return new OtlpTransport(
+			$config->endpoint,
+			$config->otlp_headers,
+			$config->timeout,
+			$config->otlp_endpoint_is_signal_specific,
+			$config->resource_attributes
+		);
 	}
 
 	/**
 	 * Determine whether enough time has elapsed since the last flush to spawn a worker.
 	 *
-	 * @param Config $config Telemetry configuration.
+	 * @param int $flush_interval Minimum seconds between background flushes.
 	 * @return bool
 	 */
-	public function should_spawn_worker( Config $config ): bool {
-		if ( $config->flush_interval <= 0 ) {
+	public function should_spawn_worker( int $flush_interval = Config::FLUSH_INTERVAL ): bool {
+		if ( $flush_interval <= 0 ) {
 			return true;
 		}
 
 		$last_flush = $this->storage->get_last_flush_at();
-		if ( null === $last_flush ) {
-			return true;
-		}
-
-		return ( time() - $last_flush ) >= $config->flush_interval;
+		return null === $last_flush || ( time() - $last_flush ) >= $flush_interval;
 	}
 
 	/**
 	 * Spawn the detached background flush worker (`bin/flush.php`).
 	 *
-	 * Writes transport configuration to a `0600` file rather than passing secrets
-	 * in process arguments, and detaches stdin/stdout/stderr so the parent WP-CLI
-	 * command returns immediately.
-	 *
 	 * @param Config $config Active telemetry configuration.
-	 * @return bool True if the background worker was launched, false if unavailable.
+	 * @return bool
 	 */
 	public function spawn_background_worker( Config $config ): bool {
-		if ( ! function_exists( 'proc_open' ) || $this->is_function_disabled( 'proc_open' ) ) {
+		if ( ! function_exists( 'proc_open' ) || self::is_function_disabled( 'proc_open' ) ) {
 			return false;
 		}
 
 		$worker = $this->worker_script ?? dirname( __DIR__ ) . '/bin/flush.php';
-		if ( ! is_file( $worker ) ) {
-			return false;
-		}
-
-		if ( ! $this->storage->write_worker_config( $config ) ) {
+		if ( ! is_file( $worker ) || ! $this->storage->write_worker_config( $config ) ) {
 			return false;
 		}
 
 		$php_bin     = $this->resolve_php_binary();
 		$storage_dir = $this->storage->get_directory();
+		$is_windows  = 'Windows' === PHP_OS_FAMILY;
+		$null_device = $is_windows ? 'NUL' : '/dev/null';
 
-		if ( 'Windows' === PHP_OS_FAMILY ) {
-			$cmd = sprintf(
-				'start /B "" %s %s %s > NUL 2>&1',
-				escapeshellarg( $php_bin ),
-				escapeshellarg( $worker ),
-				escapeshellarg( $storage_dir )
-			);
-		} else {
-			$cmd = sprintf(
-				'%s %s %s </dev/null >/dev/null 2>&1 &',
-				escapeshellarg( $php_bin ),
-				escapeshellarg( $worker ),
-				escapeshellarg( $storage_dir )
-			);
-		}
+		$cmd = $is_windows
+			? sprintf( 'start /B "" %s %s %s > NUL 2>&1', escapeshellarg( $php_bin ), escapeshellarg( $worker ), escapeshellarg( $storage_dir ) )
+			: sprintf( '%s %s %s </dev/null >/dev/null 2>&1 &', escapeshellarg( $php_bin ), escapeshellarg( $worker ), escapeshellarg( $storage_dir ) );
 
-		$descriptors = [
-			0 => [ 'file', 'Windows' === PHP_OS_FAMILY ? 'NUL' : '/dev/null', 'r' ],
-			1 => [ 'file', 'Windows' === PHP_OS_FAMILY ? 'NUL' : '/dev/null', 'w' ],
-			2 => [ 'file', 'Windows' === PHP_OS_FAMILY ? 'NUL' : '/dev/null', 'w' ],
-		];
-
-		$process = @proc_open( $cmd, $descriptors, $pipes );
+		$process = @proc_open(
+			$cmd,
+			[
+				0 => [ 'file', $null_device, 'r' ],
+				1 => [ 'file', $null_device, 'w' ],
+				2 => [ 'file', $null_device, 'w' ],
+			],
+			$pipes
+		);
 		if ( ! is_resource( $process ) ) {
 			return false;
 		}
@@ -309,6 +256,21 @@ final class Dispatcher {
 		proc_close( $process );
 
 		return true;
+	}
+
+	/**
+	 * Flush synchronously and map the result to a delivery status.
+	 *
+	 * @param Config $config Active telemetry configuration.
+	 * @return string
+	 */
+	private function flush_to_status( Config $config ): string {
+		$result = $this->flush_now( $config );
+		if ( ! $result->success ) {
+			return self::STATUS_FAILED;
+		}
+
+		return $result->sent_count > 0 ? self::STATUS_SENT : self::STATUS_QUEUED;
 	}
 
 	/**
@@ -337,14 +299,12 @@ final class Dispatcher {
 	 * @param string $function_name Function name to check.
 	 * @return bool
 	 */
-	private function is_function_disabled( string $function_name ): bool {
+	private static function is_function_disabled( string $function_name ): bool {
 		$disabled = ini_get( 'disable_functions' );
 		if ( false === $disabled || '' === trim( $disabled ) ) {
 			return false;
 		}
 
-		$list = array_map( 'trim', explode( ',', strtolower( $disabled ) ) );
-
-		return in_array( strtolower( $function_name ), $list, true );
+		return in_array( strtolower( $function_name ), array_map( 'trim', explode( ',', strtolower( $disabled ) ) ), true );
 	}
 }

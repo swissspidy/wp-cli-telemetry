@@ -13,8 +13,6 @@ use WP_CLI;
 use WP_CLI\Dispatcher\CompositeCommand;
 use WP_CLI\Dispatcher\Subcommand;
 use WP_CLI\SynopsisParser;
-use WP_CLI\Telemetry\History\HistoryStoreFactory;
-use WP_CLI\Telemetry\History\HistoryStoreInterface;
 use WP_CLI\Telemetry\Transport\TransportInterface;
 use WP_CLI\Utils;
 
@@ -108,7 +106,7 @@ final class Telemetry {
 	 *
 	 * @var string
 	 */
-	private $command_origin = CoreCommands::ORIGIN_CUSTOM;
+	private $command_origin = CommandInspector::ORIGIN_CUSTOM;
 
 	/**
 	 * Official `wp-cli/*` package name providing the command, if applicable.
@@ -315,11 +313,9 @@ final class Telemetry {
 	 * @return Config
 	 */
 	public function resolve_config(): Config {
-		$yaml_config = $this->read_yaml_config();
-
+		$yaml_config      = $this->read_yaml_config();
 		$bootstrap_config = Config::from_sources( $yaml_config );
-		$storage          = new Storage( $bootstrap_config->storage_dir, $bootstrap_config->max_queue_size );
-		$local_config     = $storage->read_config();
+		$local_config     = ( new Storage( $bootstrap_config->storage_dir ) )->read_config();
 
 		return Config::from_sources( $yaml_config, $local_config );
 	}
@@ -333,19 +329,19 @@ final class Telemetry {
 	public function create_storage( ?Config $config = null ): Storage {
 		$resolved = $config ?? $this->resolve_config();
 
-		return new Storage( $resolved->storage_dir, $resolved->max_queue_size );
+		return new Storage( $resolved->storage_dir );
 	}
 
 	/**
-	 * Create a HistoryStoreInterface instance for local stats and audit logging.
+	 * Create a HistoryStore instance for local stats and audit logging.
 	 *
 	 * @param Config|null $config Optional resolved config.
-	 * @return HistoryStoreInterface
+	 * @return HistoryStore
 	 */
-	public function create_history_store( ?Config $config = null ): HistoryStoreInterface {
+	public function create_history_store( ?Config $config = null ): HistoryStore {
 		$resolved = $config ?? $this->resolve_config();
 
-		return HistoryStoreFactory::create( $resolved );
+		return new HistoryStore( $resolved->storage_dir );
 	}
 
 	/**
@@ -371,18 +367,14 @@ final class Telemetry {
 	 * @return void
 	 */
 	public function on_before_run_command( array $args, array $assoc_args = [] ): void {
-		if ( $this->recording ) {
-			return;
-		}
-
-		if ( isset( $assoc_args['completions'] ) ) {
+		if ( $this->recording || isset( $assoc_args['completions'] ) ) {
 			return;
 		}
 
 		try {
 			$resolved = $this->resolve_command_without_side_effects( $args );
 
-			if ( CoreCommands::is_excluded_command( $resolved['command_path'] ) ) {
+			if ( CommandInspector::is_excluded_command( $resolved['command_path'] ) ) {
 				return;
 			}
 
@@ -445,7 +437,7 @@ final class Telemetry {
 			/** @var array<int, string> $raw_args */
 			$resolved = $this->resolve_command_without_side_effects( $raw_args );
 
-			if ( CoreCommands::is_excluded_command( $resolved['command_path'] ) ) {
+			if ( CommandInspector::is_excluded_command( $resolved['command_path'] ) ) {
 				return;
 			}
 
@@ -456,9 +448,7 @@ final class Telemetry {
 			$this->started_at_ns         = $this->now_ns();
 			$this->event_name            = Event::NAME_REMOTE_COMMAND_EXECUTED;
 			$this->command_path          = $resolved['command_path'];
-			$this->command_origin        = $resolved['found']
-				? $resolved['origin']
-				: CoreCommands::fallback_origin( $resolved['command_path'] );
+			$this->command_origin        = $resolved['origin'];
 			$this->command_package       = $resolved['package'];
 			$this->positional_arg_count  = $resolved['positional_arg_count'];
 			$this->assoc_args            = $assoc_args;
@@ -664,7 +654,7 @@ final class Telemetry {
 		$inspected    = $found && $command instanceof CompositeCommand
 			? CommandInspector::inspect( $command )
 			: [
-				'origin'        => CoreCommands::ORIGIN_CUSTOM,
+				'origin'        => CommandInspector::ORIGIN_CUSTOM,
 				'package'       => null,
 				'is_deprecated' => false,
 			];
@@ -723,12 +713,12 @@ final class Telemetry {
 		}
 
 		$topic_path = implode( ' ', $path );
-		if ( CoreCommands::is_excluded_command( $topic_path ) ) {
+		if ( CommandInspector::is_excluded_command( $topic_path ) ) {
 			return null;
 		}
 
 		$info = CommandInspector::inspect( $matched );
-		if ( CoreCommands::is_official_origin( $info['origin'] ) ) {
+		if ( CommandInspector::is_official_origin( $info['origin'] ) ) {
 			return $topic_path;
 		}
 

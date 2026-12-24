@@ -8,9 +8,7 @@ use WP_CLI\Telemetry\Config;
 use WP_CLI\Telemetry\Dispatcher;
 use WP_CLI\Telemetry\Event;
 use WP_CLI\Telemetry\EventCollector;
-use WP_CLI\Telemetry\Http\HttpResponse;
 use WP_CLI\Telemetry\Storage;
-use WP_CLI\Telemetry\Tests\FakeHttpClient;
 use WP_CLI\Telemetry\Transport\OtlpTransport;
 use WP_CLI\Telemetry\Transport\TransportInterface;
 use WP_CLI\Telemetry\Transport\TransportResult;
@@ -33,8 +31,8 @@ final class DispatcherTest extends TestCase {
 
 	public function test_disabled_config_does_not_enqueue_or_send(): void {
 		$storage    = new Storage( $this->temp_dir );
-		$http       = new FakeHttpClient();
-		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$requests   = [];
+		$transport  = $this->make_fake_otlp( $requests, [ 200 ] );
 		$dispatcher = new Dispatcher( $storage, $transport );
 
 		$config = Config::from_sources(
@@ -51,13 +49,13 @@ final class DispatcherTest extends TestCase {
 		$dispatcher->dispatch( $this->make_event( $storage ), $config );
 
 		$this->assertSame( 0, $storage->get_queue_count() );
-		$this->assertCount( 0, $http->requests );
+		$this->assertCount( 0, $requests );
 	}
 
 	public function test_flush_now_sends_and_clears_queue(): void {
 		$storage    = new Storage( $this->temp_dir );
-		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
-		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$requests   = [];
+		$transport  = $this->make_fake_otlp( $requests, [ 200 ] );
 		$dispatcher = new Dispatcher( $storage );
 
 		$config = Config::from_sources(
@@ -76,15 +74,15 @@ final class DispatcherTest extends TestCase {
 
 		$this->assertTrue( $result->success );
 		$this->assertSame( 1, $result->sent_count );
-		$this->assertCount( 1, $http->requests );
+		$this->assertCount( 1, $requests );
 		$this->assertSame( 0, $storage->get_queue_count() );
 		$this->assertNotNull( $storage->get_last_flush_at() );
 	}
 
 	public function test_failed_flush_requeues_unsent_events(): void {
 		$storage    = new Storage( $this->temp_dir );
-		$http       = new FakeHttpClient( [ new HttpResponse( 503, '', 'Service unavailable' ) ] );
-		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$requests   = [];
+		$transport  = $this->make_fake_otlp( $requests, [ 503 ] );
 		$dispatcher = new Dispatcher( $storage );
 
 		$config = Config::from_sources(
@@ -102,19 +100,19 @@ final class DispatcherTest extends TestCase {
 		$result = $dispatcher->flush_now( $config, $transport );
 
 		$this->assertFalse( $result->success );
-		$this->assertCount( 1, $http->requests );
+		$this->assertCount( 1, $requests );
 		$this->assertSame( 1, $storage->get_queue_count() );
 		$this->assertNull( $storage->get_last_flush_at() );
 	}
 
 	public function test_throwing_flush_requeues_drained_events(): void {
 		$storage   = new Storage( $this->temp_dir );
-		$transport = new class() implements \WP_CLI\Telemetry\Transport\TransportInterface {
+		$transport = new class() implements TransportInterface {
 			public function get_name(): string {
 				return 'throwing';
 			}
 
-			public function send( array $events ): \WP_CLI\Telemetry\Transport\TransportResult {
+			public function send( array $events ): TransportResult {
 				throw new \RuntimeException( 'boom' );
 			}
 
@@ -153,24 +151,13 @@ final class DispatcherTest extends TestCase {
 		$storage    = new Storage( $this->temp_dir );
 		$dispatcher = new Dispatcher( $storage );
 
-		$config = Config::from_sources(
-			[
-				'transport'      => 'otlp',
-				'endpoint'       => 'https://otlp.example.com',
-				'flush_interval' => 60,
-			],
-			[],
-			[],
-			$this->temp_dir
-		);
-
-		$this->assertTrue( $dispatcher->should_spawn_worker( $config ) );
+		$this->assertTrue( $dispatcher->should_spawn_worker( 60 ) );
 
 		$storage->record_flush_time( time() );
-		$this->assertFalse( $dispatcher->should_spawn_worker( $config ) );
+		$this->assertFalse( $dispatcher->should_spawn_worker( 60 ) );
 
 		$storage->record_flush_time( time() - 120 );
-		$this->assertTrue( $dispatcher->should_spawn_worker( $config ) );
+		$this->assertTrue( $dispatcher->should_spawn_worker( 60 ) );
 	}
 
 	public function test_file_transport_writes_directly_without_queueing(): void {
@@ -201,13 +188,8 @@ final class DispatcherTest extends TestCase {
 
 	public function test_programmatic_transport_override_runs_in_process_without_touching_shared_queue(): void {
 		$storage    = new Storage( $this->temp_dir );
-		$http       = new FakeHttpClient(
-			[
-				new HttpResponse( 200, '{}' ),
-				new HttpResponse( 503, '', 'Service unavailable' ),
-			]
-		);
-		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$requests   = [];
+		$transport  = $this->make_fake_otlp( $requests, [ 200, 503 ] );
 		$dispatcher = new Dispatcher( $storage, $transport );
 
 		$config = Config::from_sources(
@@ -221,20 +203,14 @@ final class DispatcherTest extends TestCase {
 			$this->temp_dir
 		);
 
-		// Even when another worker holds the flush lock and another event is queued for the
-		// built-in transport, override-routed events stay strictly out of the shared queue.
 		$this->assertTrue( $storage->enqueue( $this->make_event( $storage ) ) );
 		$lock = $storage->acquire_flush_lock();
 		$this->assertNotNull( $lock );
 
 		try {
-			$ok_status = $dispatcher->dispatch( $this->make_event( $storage ), $config );
-			$this->assertSame( Dispatcher::STATUS_SENT, $ok_status );
-
-			$fail_status = $dispatcher->dispatch( $this->make_event( $storage ), $config );
-			$this->assertSame( Dispatcher::STATUS_FAILED, $fail_status );
-
-			$this->assertCount( 2, $http->requests );
+			$this->assertSame( Dispatcher::STATUS_SENT, $dispatcher->dispatch( $this->make_event( $storage ), $config ) );
+			$this->assertSame( Dispatcher::STATUS_FAILED, $dispatcher->dispatch( $this->make_event( $storage ), $config ) );
+			$this->assertCount( 2, $requests );
 			$this->assertSame( 1, $storage->get_queue_count() );
 		} finally {
 			$storage->release_flush_lock( $lock );
@@ -243,8 +219,8 @@ final class DispatcherTest extends TestCase {
 
 	public function test_null_transport_blocks_programmatic_transport_override(): void {
 		$storage    = new Storage( $this->temp_dir );
-		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
-		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$requests   = [];
+		$transport  = $this->make_fake_otlp( $requests, [ 200 ] );
 		$dispatcher = new Dispatcher( $storage, $transport );
 
 		$config = Config::from_sources(
@@ -257,17 +233,15 @@ final class DispatcherTest extends TestCase {
 			$this->temp_dir
 		);
 
-		$status = $dispatcher->dispatch( $this->make_event( $storage ), $config );
-
-		$this->assertSame( Dispatcher::STATUS_LOCAL_ONLY, $status );
-		$this->assertCount( 0, $http->requests );
-		$this->assertSame( 'null', $dispatcher->resolve_transport( $config )->get_name() );
+		$this->assertSame( Dispatcher::STATUS_LOCAL_ONLY, $dispatcher->dispatch( $this->make_event( $storage ), $config ) );
+		$this->assertCount( 0, $requests );
+		$this->assertNull( $dispatcher->resolve_transport( $config ) );
 	}
 
 	public function test_flush_now_does_not_drain_shared_queue_into_constructor_override(): void {
 		$storage    = new Storage( $this->temp_dir );
-		$http       = new FakeHttpClient( [ new HttpResponse( 200, '{}' ) ] );
-		$transport  = new OtlpTransport( $http, 'https://otlp.example.com' );
+		$requests   = [];
+		$transport  = $this->make_fake_otlp( $requests, [ 200 ] );
 		$dispatcher = new Dispatcher( $storage, $transport );
 
 		$unconfigured_otlp = Config::from_sources(
@@ -282,25 +256,13 @@ final class DispatcherTest extends TestCase {
 
 		$this->assertTrue( $storage->enqueue( $this->make_event( $storage ) ) );
 
-		$result = $dispatcher->flush_now( $unconfigured_otlp );
-
-		$this->assertFalse( $result->success );
-		$this->assertCount( 0, $http->requests );
+		$this->assertFalse( $dispatcher->flush_now( $unconfigured_otlp )->success );
+		$this->assertCount( 0, $requests );
 		$this->assertSame( 1, $storage->get_queue_count() );
 
-		$null_config = Config::from_sources(
-			[
-				'transport' => 'null',
-			],
-			[],
-			[],
-			$this->temp_dir
-		);
-
-		$null_result = $dispatcher->flush_now( $null_config );
-
-		$this->assertFalse( $null_result->success );
-		$this->assertCount( 0, $http->requests );
+		$null_config = Config::from_sources( [ 'transport' => 'null' ], [], [], $this->temp_dir );
+		$this->assertFalse( $dispatcher->flush_now( $null_config )->success );
+		$this->assertCount( 0, $requests );
 		$this->assertSame( 1, $storage->get_queue_count() );
 	}
 
@@ -323,8 +285,7 @@ final class DispatcherTest extends TestCase {
 		$this->assertNotNull( $lock );
 
 		try {
-			$status = $dispatcher->dispatch( $this->make_event( $storage ), $config );
-			$this->assertSame( Dispatcher::STATUS_QUEUED, $status );
+			$this->assertSame( Dispatcher::STATUS_QUEUED, $dispatcher->dispatch( $this->make_event( $storage ), $config ) );
 			$this->assertSame( 1, $storage->get_queue_count() );
 		} finally {
 			$storage->release_flush_lock( $lock );
@@ -347,18 +308,9 @@ final class DispatcherTest extends TestCase {
 		);
 
 		$transport = new class( $storage ) implements TransportInterface {
-			/**
-			 * Storage instance mutated during send.
-			 *
-			 * @var Storage
-			 */
+			/** @var Storage */
 			private $storage;
 
-			/**
-			 * Constructor.
-			 *
-			 * @param Storage $storage Storage instance.
-			 */
 			public function __construct( Storage $storage ) {
 				$this->storage = $storage;
 			}
@@ -377,9 +329,7 @@ final class DispatcherTest extends TestCase {
 			}
 		};
 
-		$result = $dispatcher->flush_now( $config, $transport );
-
-		$this->assertFalse( $result->success );
+		$this->assertFalse( $dispatcher->flush_now( $config, $transport )->success );
 		$this->assertSame( 1, $storage->get_queue_count() );
 	}
 
@@ -399,18 +349,9 @@ final class DispatcherTest extends TestCase {
 		);
 
 		$transport = new class( $storage ) implements TransportInterface {
-			/**
-			 * Storage instance mutated during send.
-			 *
-			 * @var Storage
-			 */
+			/** @var Storage */
 			private $storage;
 
-			/**
-			 * Constructor.
-			 *
-			 * @param Storage $storage Storage instance.
-			 */
 			public function __construct( Storage $storage ) {
 				$this->storage = $storage;
 			}
@@ -429,10 +370,35 @@ final class DispatcherTest extends TestCase {
 			}
 		};
 
-		$result = $dispatcher->flush_now( $config, $transport );
-
-		$this->assertFalse( $result->success );
+		$this->assertFalse( $dispatcher->flush_now( $config, $transport )->success );
 		$this->assertSame( 0, $storage->get_queue_count() );
+	}
+
+	/**
+	 * @param array<int, string> $requests
+	 * @param array<int, int>    $statuses
+	 */
+	private function make_fake_otlp( array &$requests, array $statuses ): OtlpTransport {
+		$index = 0;
+
+		return new OtlpTransport(
+			'https://otlp.example.com',
+			[],
+			2.0,
+			false,
+			[],
+			static function ( string $url ) use ( &$requests, $statuses, &$index ): array {
+				$requests[] = $url;
+				$status     = $statuses[ $index ] ?? 200;
+				++$index;
+
+				return [
+					'status_code' => $status,
+					'body'        => 200 === $status ? '{}' : '',
+					'error'       => 200 === $status ? '' : 'Service unavailable',
+				];
+			}
+		);
 	}
 
 	private function make_event( Storage $storage ): Event {
